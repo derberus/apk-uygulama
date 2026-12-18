@@ -34,22 +34,24 @@ class Sounds(context: Context) {
 
     private val shotId: Int
     private val clickId: Int
-    private val magOutId: Int
-    private val magInId: Int
-    private val rackBackId: Int
-    private val slideForwardId: Int
-    private val tinkId: Int
     private val magDropId: Int
+    // Gerçek kayıtlar (CC0): res/raw klasöründe
+    private val magOutId: Int = pool.load(context, R.raw.mag_out, 1)
+    private val magInId: Int = pool.load(context, R.raw.mag_in, 1)
+    private val rackBackId: Int = pool.load(context, R.raw.rack_back, 1)
+    private val slideForwardId: Int = pool.load(context, R.raw.slide_forward, 1)
+    private val casingIds = intArrayOf(
+        pool.load(context, R.raw.casing_1, 1),
+        pool.load(context, R.raw.casing_2, 1),
+        pool.load(context, R.raw.casing_3, 1),
+        pool.load(context, R.raw.casing_4, 1),
+        pool.load(context, R.raw.casing_5, 1)
+    )
 
     init {
         val dir = context.cacheDir
         shotId = load(dir, "shot2.wav", synthGunshot())
         clickId = load(dir, "click.wav", synthDryClick())
-        magOutId = load(dir, "mag_out.wav", synthMagOut())
-        magInId = load(dir, "mag_in.wav", synthMagIn())
-        rackBackId = load(dir, "rack_back.wav", synthRackBack())
-        slideForwardId = load(dir, "slide_fwd.wav", synthSlideForward())
-        tinkId = load(dir, "tink.wav", synthShellTink())
         magDropId = load(dir, "mag_drop.wav", synthMagDrop())
     }
 
@@ -59,8 +61,10 @@ class Sounds(context: Context) {
     fun magIn() { pool.play(magInId, 1f, 1f, 1, 0, 1f) }
     fun rackBack() { pool.play(rackBackId, 1f, 1f, 1, 0, 1f) }
     fun slideForward() { pool.play(slideForwardId, 1f, 1f, 1, 0, 1f) }
-    fun tink(volume: Float) {
-        pool.play(tinkId, volume, volume, 0, 0, 0.85f + Random.nextFloat() * 0.3f)
+    /** Kovanın yere düşüp sekmesi: beş gerçek kayıttan biri rastgele, hafif perde farkıyla. */
+    fun casing(volume: Float) {
+        val id = casingIds[Random.nextInt(casingIds.size)]
+        pool.play(id, volume, volume, 0, 0, 0.92f + Random.nextFloat() * 0.16f)
     }
     fun magDrop(volume: Float) {
         pool.play(magDropId, volume, volume, 0, 0, 0.9f + Random.nextFloat() * 0.2f)
@@ -141,50 +145,6 @@ class Sounds(context: Context) {
     private fun synthDryClick(): FloatArray {
         val out = FloatArray((sr * 0.08f).toInt())
         hit(out, 0f, floatArrayOf(3100f, 4700f, 6900f), 220f, 0.8f, 1f, Random(1))
-        return normalize(out, 1f)
-    }
-
-    private fun synthMagOut(): FloatArray {
-        val out = FloatArray((sr * 0.25f).toInt())
-        val rnd = Random(2)
-        hit(out, 0f, floatArrayOf(1800f, 2900f, 4400f), 90f, 0.6f, 1f, rnd)
-        swish(out, 0.02f, 0.14f, 0.25f, rnd)
-        return normalize(out, 1.2f)
-    }
-
-    private fun synthMagIn(): FloatArray {
-        val out = FloatArray((sr * 0.3f).toInt())
-        val rnd = Random(3)
-        swish(out, 0f, 0.05f, 0.2f, rnd)
-        hit(out, 0.05f, floatArrayOf(1300f, 2200f, 3500f), 70f, 0.7f, 1f, rnd)
-        hit(out, 0.05f, floatArrayOf(140f), 30f, 0f, 0.7f, rnd)
-        hit(out, 0.09f, floatArrayOf(1700f, 2800f), 90f, 0.5f, 0.6f, rnd)
-        return normalize(out, 1.3f)
-    }
-
-    private fun synthRackBack(): FloatArray {
-        val out = FloatArray((sr * 0.25f).toInt())
-        val rnd = Random(4)
-        swish(out, 0f, 0.06f, 0.3f, rnd)
-        hit(out, 0.06f, floatArrayOf(900f, 1700f, 2600f), 70f, 0.8f, 0.9f, rnd)
-        hit(out, 0.06f, floatArrayOf(180f), 40f, 0f, 0.4f, rnd)
-        return normalize(out, 1.4f)
-    }
-
-    private fun synthSlideForward(): FloatArray {
-        val out = FloatArray((sr * 0.3f).toInt())
-        val rnd = Random(5)
-        swish(out, 0f, 0.04f, 0.35f, rnd)
-        hit(out, 0.04f, floatArrayOf(1100f, 1900f, 3000f, 4200f), 50f, 0.9f, 1f, rnd)
-        hit(out, 0.04f, floatArrayOf(160f), 35f, 0f, 0.6f, rnd)
-        return normalize(out, 1.6f)
-    }
-
-    private fun synthShellTink(): FloatArray {
-        val out = FloatArray((sr * 0.5f).toInt())
-        val rnd = Random(6)
-        hit(out, 0f, floatArrayOf(3900f, 5650f, 7400f, 9100f), 18f, 0.15f, 1f, rnd)
-        hit(out, 0.012f, floatArrayOf(4300f, 6200f), 30f, 0.1f, 0.3f, rnd)
         return normalize(out, 1f)
     }
 

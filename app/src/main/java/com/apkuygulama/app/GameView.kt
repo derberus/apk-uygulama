@@ -788,7 +788,8 @@ class GameView(context: Context, private val sounds: Sounds) : View(context) {
             if (s.y > FLOOR_Y - 7f && s.vy > 0f) {
                 s.y = FLOOR_Y - 7f
                 if (s.vy > 160f) {
-                    if (s.bounces < 3) sounds.tink(min(1f, s.vy / 1400f) * (1f - s.bounces * 0.3f))
+                    // Gerçek kayıt sekmeleri de içerdiği için yalnızca ilk çarpmada çalınır
+                    if (s.bounces == 0) sounds.casing(0.55f + min(0.45f, s.vy / 3000f))
                     s.vy = -s.vy * 0.35f
                     s.vx += (Random.nextFloat() - 0.5f) * 120f
                     s.vx *= 0.6f
