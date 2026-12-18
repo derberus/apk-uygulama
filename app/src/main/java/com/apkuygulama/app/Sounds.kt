@@ -23,7 +23,7 @@ class Sounds(context: Context) {
 
     private val sr = 44100
     private val pool: SoundPool = SoundPool.Builder()
-        .setMaxStreams(12)
+        .setMaxStreams(14)
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_GAME)
@@ -36,109 +36,195 @@ class Sounds(context: Context) {
     private val clickId: Int
     private val magOutId: Int
     private val magInId: Int
-    private val slideId: Int
+    private val rackBackId: Int
+    private val slideForwardId: Int
     private val tinkId: Int
+    private val magDropId: Int
 
     init {
         val dir = context.cacheDir
-        shotId = load(dir, "shot.wav", gunshot())
-        clickId = load(dir, "click.wav", dryClick())
+        shotId = load(dir, "shot2.wav", synthGunshot())
+        clickId = load(dir, "click.wav", synthDryClick())
         magOutId = load(dir, "mag_out.wav", synthMagOut())
         magInId = load(dir, "mag_in.wav", synthMagIn())
-        slideId = load(dir, "slide.wav", slideRelease())
-        tinkId = load(dir, "tink.wav", shellTink())
+        rackBackId = load(dir, "rack_back.wav", synthRackBack())
+        slideForwardId = load(dir, "slide_fwd.wav", synthSlideForward())
+        tinkId = load(dir, "tink.wav", synthShellTink())
+        magDropId = load(dir, "mag_drop.wav", synthMagDrop())
     }
 
-    fun shot() { pool.play(shotId, 1f, 1f, 2, 0, 0.94f + Random.nextFloat() * 0.12f) }
+    fun shot() { pool.play(shotId, 1f, 1f, 3, 0, 0.9f + Random.nextFloat() * 0.08f) }
     fun click(volume: Float = 1f) { pool.play(clickId, volume, volume, 1, 0, 1f) }
     fun magOut() { pool.play(magOutId, 1f, 1f, 1, 0, 1f) }
     fun magIn() { pool.play(magInId, 1f, 1f, 1, 0, 1f) }
-    fun slide() { pool.play(slideId, 1f, 1f, 1, 0, 1f) }
+    fun rackBack() { pool.play(rackBackId, 1f, 1f, 1, 0, 1f) }
+    fun slideForward() { pool.play(slideForwardId, 1f, 1f, 1, 0, 1f) }
     fun tink(volume: Float) {
         pool.play(tinkId, volume, volume, 0, 0, 0.85f + Random.nextFloat() * 0.3f)
+    }
+    fun magDrop(volume: Float) {
+        pool.play(magDropId, volume, volume, 0, 0, 0.9f + Random.nextFloat() * 0.2f)
     }
 
     fun release() = pool.release()
 
     // ---------- Sentez ----------
 
-    private fun gunshot(): FloatArray {
-        val n = sr
-        val dry = FloatArray(n)
-        val rnd = Random(7)
+    /**
+     * Kalın ve güçlü silah sesi; dört katman ayrı ayrı üretilip karıştırılır:
+     * keskin çatlama, orta frekanslı "havlama", alçak gövde gürlemesi ve göğüste hissedilen bas darbe.
+     * Ardından doyurma (distorsiyon) ve kapalı atış poligonu yankısı eklenir.
+     */
+    private fun synthGunshot(): FloatArray {
+        val n = (sr * 1.7f).toInt()
+        val rnd = Random(11)
+        val crack = FloatArray(n)
+        val bark = FloatArray(n)
+        val body = FloatArray(n)
+        val boom = FloatArray(n)
+
+        var bpHi = 0f
+        var bpLo = 0f
         var lp1 = 0f
         var lp2 = 0f
         var phase = 0.0
         for (i in 0 until n) {
             val t = i.toFloat() / sr
             val noise = rnd.nextFloat() * 2f - 1f
-            // Başta parlak, sonra boğuklaşan patlama gürültüsü
-            val k = 0.04f + 0.6f * exp(-t * 30f)
+
+            crack[i] = noise * exp(-t * 260f)
+
+            bpHi += (noise - bpHi) * 0.2f
+            bpLo += (bpHi - bpLo) * 0.03f
+            bark[i] = (bpHi - bpLo) * exp(-t * 10f)
+
+            val k = 0.012f + 0.15f * exp(-t * 14f)
             lp1 += (noise - lp1) * k
             lp2 += (lp1 - lp2) * k
-            val body = lp2 * exp(-t * 8f) * 3f
-            // Namlu çıkışındaki keskin çatlama
-            val crack = noise * exp(-t * 300f)
-            // Göğüste hissedilen alçak "güm"
-            val f = 40.0 + 170.0 * exp(-t * 30.0)
+            body[i] = lp2 * exp(-t * 4.2f)
+
+            val f = 30.0 + 120.0 * exp(-t * 16.0)
             phase += 2 * PI * f / sr
-            val thump = (sin(phase) * exp(-t * 12.0)).toFloat() * 1.1f
-            val attack = min(1f, t / 0.0006f)
-            dry[i] = (body + crack + thump) * attack
+            boom[i] = (sin(phase) * exp(-t * 5.0)).toFloat()
         }
-        // Atış poligonu duvarlarından yansıyan yankılar
-        val out = dry.copyOf()
-        val taps = arrayOf(
-            0.037f to 0.35f, 0.061f to 0.30f, 0.097f to 0.24f,
-            0.149f to 0.17f, 0.211f to 0.12f, 0.293f to 0.08f
-        )
+        peak(crack); peak(bark); peak(body); peak(boom)
+
+        val dry = FloatArray(n)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sr
+            val attack = min(1f, t / 0.0004f)
+            val mix = crack[i] * 0.75f + bark[i] * 1.0f + body[i] * 0.9f + boom[i] * 1.2f
+            dry[i] = tanh(mix * attack * 2.4f)
+        }
+
+        // Kapalı atış poligonu: Schroeder yankısı + erken yansımalar
+        val wet = FloatArray(n)
+        val combs = floatArrayOf(0.0297f, 0.0371f, 0.0411f, 0.0437f)
+        for (d in combs) {
+            val c = comb(dry, (d * sr).toInt(), 0.8f, 0.35f)
+            for (i in 0 until n) wet[i] += c[i] * 0.25f
+        }
+        val ap = allpass(allpass(wet, (0.005f * sr).toInt(), 0.7f), (0.0017f * sr).toInt(), 0.7f)
+        val out = FloatArray(n)
+        val taps = arrayOf(0.019f to 0.45f, 0.043f to 0.32f, 0.071f to 0.22f)
+        for (i in 0 until n) out[i] = dry[i] + ap[i] * 0.5f
         for ((delay, gain) in taps) {
             val off = (delay * sr).toInt()
             for (i in off until n) out[i] += dry[i - off] * gain
         }
-        return normalize(out, 1.8f)
+        // Sonunda yumuşak kesilme
+        val fade = (0.25f * sr).toInt()
+        for (j in 0 until fade) out[n - 1 - j] *= j.toFloat() / fade
+        return normalize(out, 2.6f)
     }
 
-    private fun dryClick(): FloatArray {
+    private fun synthDryClick(): FloatArray {
         val out = FloatArray((sr * 0.08f).toInt())
         hit(out, 0f, floatArrayOf(3100f, 4700f, 6900f), 220f, 0.8f, 1f, Random(1))
         return normalize(out, 1f)
     }
 
     private fun synthMagOut(): FloatArray {
-        val out = FloatArray((sr * 0.4f).toInt())
+        val out = FloatArray((sr * 0.25f).toInt())
         val rnd = Random(2)
         hit(out, 0f, floatArrayOf(1800f, 2900f, 4400f), 90f, 0.6f, 1f, rnd)
-        swish(out, 0.03f, 0.16f, 0.25f, rnd)
-        hit(out, 0.22f, floatArrayOf(700f, 1300f, 2100f), 60f, 0.4f, 0.45f, rnd)
+        swish(out, 0.02f, 0.14f, 0.25f, rnd)
         return normalize(out, 1.2f)
     }
 
     private fun synthMagIn(): FloatArray {
         val out = FloatArray((sr * 0.3f).toInt())
         val rnd = Random(3)
-        swish(out, 0f, 0.06f, 0.2f, rnd)
-        hit(out, 0.06f, floatArrayOf(1300f, 2200f, 3500f), 70f, 0.7f, 1f, rnd)
-        hit(out, 0.06f, floatArrayOf(140f), 30f, 0f, 0.6f, rnd)
-        hit(out, 0.11f, floatArrayOf(1700f, 2800f), 90f, 0.5f, 0.6f, rnd)
+        swish(out, 0f, 0.05f, 0.2f, rnd)
+        hit(out, 0.05f, floatArrayOf(1300f, 2200f, 3500f), 70f, 0.7f, 1f, rnd)
+        hit(out, 0.05f, floatArrayOf(140f), 30f, 0f, 0.7f, rnd)
+        hit(out, 0.09f, floatArrayOf(1700f, 2800f), 90f, 0.5f, 0.6f, rnd)
         return normalize(out, 1.3f)
     }
 
-    private fun slideRelease(): FloatArray {
-        val out = FloatArray((sr * 0.3f).toInt())
+    private fun synthRackBack(): FloatArray {
+        val out = FloatArray((sr * 0.25f).toInt())
         val rnd = Random(4)
-        swish(out, 0f, 0.07f, 0.35f, rnd)
-        hit(out, 0.07f, floatArrayOf(1100f, 1900f, 3000f, 4200f), 55f, 0.9f, 1f, rnd)
-        hit(out, 0.07f, floatArrayOf(160f), 35f, 0f, 0.5f, rnd)
+        swish(out, 0f, 0.06f, 0.3f, rnd)
+        hit(out, 0.06f, floatArrayOf(900f, 1700f, 2600f), 70f, 0.8f, 0.9f, rnd)
+        hit(out, 0.06f, floatArrayOf(180f), 40f, 0f, 0.4f, rnd)
         return normalize(out, 1.4f)
     }
 
-    private fun shellTink(): FloatArray {
-        val out = FloatArray((sr * 0.5f).toInt())
+    private fun synthSlideForward(): FloatArray {
+        val out = FloatArray((sr * 0.3f).toInt())
         val rnd = Random(5)
+        swish(out, 0f, 0.04f, 0.35f, rnd)
+        hit(out, 0.04f, floatArrayOf(1100f, 1900f, 3000f, 4200f), 50f, 0.9f, 1f, rnd)
+        hit(out, 0.04f, floatArrayOf(160f), 35f, 0f, 0.6f, rnd)
+        return normalize(out, 1.6f)
+    }
+
+    private fun synthShellTink(): FloatArray {
+        val out = FloatArray((sr * 0.5f).toInt())
+        val rnd = Random(6)
         hit(out, 0f, floatArrayOf(3900f, 5650f, 7400f, 9100f), 18f, 0.15f, 1f, rnd)
         hit(out, 0.012f, floatArrayOf(4300f, 6200f), 30f, 0.1f, 0.3f, rnd)
         return normalize(out, 1f)
+    }
+
+    private fun synthMagDrop(): FloatArray {
+        val out = FloatArray((sr * 0.35f).toInt())
+        val rnd = Random(7)
+        hit(out, 0f, floatArrayOf(120f, 260f), 25f, 0f, 0.8f, rnd)
+        hit(out, 0f, floatArrayOf(700f, 1300f, 2100f, 3300f), 40f, 0.6f, 0.8f, rnd)
+        hit(out, 0.05f, floatArrayOf(900f, 1800f), 60f, 0.4f, 0.4f, rnd)
+        return normalize(out, 1.3f)
+    }
+
+    // ---------- Yardımcılar ----------
+
+    private fun comb(input: FloatArray, delay: Int, feedback: Float, damp: Float): FloatArray {
+        val out = FloatArray(input.size)
+        val buf = FloatArray(delay)
+        var idx = 0
+        var filt = 0f
+        for (i in input.indices) {
+            val y = buf[idx]
+            filt = y * (1f - damp) + filt * damp
+            buf[idx] = input[i] + filt * feedback
+            idx = (idx + 1) % delay
+            out[i] = y
+        }
+        return out
+    }
+
+    private fun allpass(input: FloatArray, delay: Int, g: Float): FloatArray {
+        val out = FloatArray(input.size)
+        val buf = FloatArray(delay)
+        var idx = 0
+        for (i in input.indices) {
+            val b = buf[idx]
+            out[i] = -input[i] + b
+            buf[idx] = input[i] + b * g
+            idx = (idx + 1) % delay
+        }
+        return out
     }
 
     /** Metal parçaların çarpması: sönümlenen sinüsler + kısa gürültü. */
@@ -178,13 +264,16 @@ class Sounds(context: Context) {
         }
     }
 
-    private fun normalize(a: FloatArray, drive: Float): FloatArray {
+    private fun peak(a: FloatArray) {
         var m = 0f
         for (v in a) m = max(m, abs(v))
-        if (m > 0f) {
-            val d = tanh(drive)
-            for (i in a.indices) a[i] = tanh(a[i] / m * drive) / d * 0.97f
-        }
+        if (m > 0f) for (i in a.indices) a[i] /= m
+    }
+
+    private fun normalize(a: FloatArray, drive: Float): FloatArray {
+        peak(a)
+        val d = tanh(drive)
+        for (i in a.indices) a[i] = tanh(a[i] * drive) / d * 0.98f
         return a
     }
 
