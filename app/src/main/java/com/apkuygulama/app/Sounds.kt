@@ -43,8 +43,8 @@ class Sounds(context: Context) {
         val dir = context.cacheDir
         shotId = load(dir, "shot.wav", gunshot())
         clickId = load(dir, "click.wav", dryClick())
-        magOutId = load(dir, "mag_out.wav", magOut())
-        magInId = load(dir, "mag_in.wav", magIn())
+        magOutId = load(dir, "mag_out.wav", synthMagOut())
+        magInId = load(dir, "mag_in.wav", synthMagIn())
         slideId = load(dir, "slide.wav", slideRelease())
         tinkId = load(dir, "tink.wav", shellTink())
     }
@@ -105,7 +105,7 @@ class Sounds(context: Context) {
         return normalize(out, 1f)
     }
 
-    private fun magOut(): FloatArray {
+    private fun synthMagOut(): FloatArray {
         val out = FloatArray((sr * 0.4f).toInt())
         val rnd = Random(2)
         hit(out, 0f, floatArrayOf(1800f, 2900f, 4400f), 90f, 0.6f, 1f, rnd)
@@ -114,7 +114,7 @@ class Sounds(context: Context) {
         return normalize(out, 1.2f)
     }
 
-    private fun magIn(): FloatArray {
+    private fun synthMagIn(): FloatArray {
         val out = FloatArray((sr * 0.3f).toInt())
         val rnd = Random(3)
         swish(out, 0f, 0.06f, 0.2f, rnd)
