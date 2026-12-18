@@ -2,6 +2,7 @@ package com.apkuygulama.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -342,6 +343,40 @@ class GameView(context: Context, private val sounds: Sounds) : View(context) {
     }
     private val flashPath = Path()
 
+    private val gripRect = RectF(350f, 445f, 625f, 820f)
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val gripTexture: Bitmap = makeGripTexture()
+    private val magBounds = RectF(360f, 440f, 625f, 850f)
+    private val shellBounds = RectF(-40f, -20f, 50f, 20f)
+
+    private fun makeGripTexture(): Bitmap {
+        val k = 2f
+        val bmp = Bitmap.createBitmap(
+            (gripRect.width() * k).toInt(), (gripRect.height() * k).toInt(), Bitmap.Config.ARGB_8888
+        )
+        val c = Canvas(bmp)
+        c.scale(k, k)
+        c.translate(-gripRect.left, -gripRect.top)
+        c.drawPath(gripPath, gripPaint)
+        c.save()
+        c.clipPath(gripPath)
+        var gy = 540f
+        var row = 0
+        while (gy < 800f) {
+            var gx = 376f + (row % 2) * 7f
+            while (gx < 620f) {
+                c.drawCircle(gx + 1.2f, gy + 1.2f, 2.8f, gripDotLight)
+                c.drawCircle(gx, gy, 2.8f, gripDotDark)
+                gx += 14f
+            }
+            gy += 12f
+            row++
+        }
+        c.restore()
+        c.drawPath(gripPath, outlinePaint)
+        return bmp
+    }
+
     init {
         freeMags.add(FreeMag(TRAY_FX, REST_FY, MAG_SIZE))
     }
@@ -656,10 +691,18 @@ class GameView(context: Context, private val sounds: Sounds) : View(context) {
         fireCooldown -= dt
         if (autoMode && triggerHeld) tryFire(fromHold = true)
 
-        angleVel += (-300f * angle - 22f * angleVel) * dt
-        angle += angleVel * dt
-        shiftVel += (-400f * shift - 35f * shiftVel) * dt
-        shift += shiftVel * dt
+        // Geri tepme yayları küçük sabit adımlarla hesaplanır: ekran yavaş yenilense de tabanca her zaman durulur
+        var rest = dt
+        while (rest > 0f) {
+            val h = min(rest, 1f / 240f)
+            angleVel += (-300f * angle - 22f * angleVel) * h
+            angle += angleVel * h
+            shiftVel += (-400f * shift - 35f * shiftVel) * h
+            shift += shiftVel * h
+            rest -= h
+        }
+        if (abs(angle) < 0.01f && abs(angleVel) < 0.05f) { angle = 0f; angleVel = 0f }
+        if (abs(shift) < 0.01f && abs(shiftVel) < 0.05f) { shift = 0f; shiftVel = 0f }
 
         when (slidePhase) {
             SLIDE_RECOIL -> {
@@ -915,24 +958,8 @@ class GameView(context: Context, private val sounds: Sounds) : View(context) {
         c.drawPath(triggerPath, triggerPaint)
         c.restore()
 
-        // Kabza ve tırtıklı doku
-        c.drawPath(gripPath, gripPaint)
-        c.save()
-        c.clipPath(gripPath)
-        var gy = 540f
-        var row = 0
-        while (gy < 800f) {
-            var gx = 376f + (row % 2) * 7f
-            while (gx < 620f) {
-                c.drawCircle(gx + 1.2f, gy + 1.2f, 2.8f, gripDotLight)
-                c.drawCircle(gx, gy, 2.8f, gripDotDark)
-                gx += 14f
-            }
-            gy += 12f
-            row++
-        }
-        c.restore()
-        c.drawPath(gripPath, outlinePaint)
+        // Kabza ve tırtıklı doku: bir kez resme çizilir, her karede yalnızca o resim basılır
+        c.drawBitmap(gripTexture, null, gripRect, bitmapPaint)
 
         // Sürgü
         c.save()
@@ -1031,7 +1058,7 @@ class GameView(context: Context, private val sounds: Sounds) : View(context) {
         c.translate(m.fx, m.fy)
         if (m.appear < 1f || m.restTime > 2f) {
             val a = (m.appear * (if (m.restTime > 2f) (3f - m.restTime) else 1f) * 255).toInt().coerceIn(0, 255)
-            c.saveLayerAlpha(null, a)
+            c.saveLayerAlpha(magBounds, a)
             drawMagShape(c, m.rounds)
             c.restore()
         } else {
@@ -1072,11 +1099,11 @@ class GameView(context: Context, private val sounds: Sounds) : View(context) {
     private fun drawShells(c: Canvas) {
         for (s in shells) {
             val alpha = if (s.life > 7f) ((8f - s.life) * 255).toInt().coerceIn(0, 255) else 255
-            if (alpha < 255) c.saveLayerAlpha(null, alpha)
             c.save()
             c.translate(s.x, s.y)
             c.rotate(s.rot)
             c.scale(GS, GS)
+            if (alpha < 255) c.saveLayerAlpha(shellBounds, alpha)
             if (s.live) {
                 c.translate(-33f, -7f)
                 drawCartridgeSide(c, 1f)
