@@ -37,7 +37,11 @@ import kotlin.random.Random
  *  - Şarjörü dibinden tutup aşağı çekmek çıkarır; yerdeki şarjörü kabzanın altına itmek takar.
  */
 @SuppressLint("ViewConstructor")
-class GameView(context: Context, private val sounds: Sounds) : View(context) {
+class GameView(
+    context: Context,
+    private val sounds: Sounds,
+    private val onMenu: () -> Unit
+) : View(context) {
 
     companion object {
         const val VW = 1600f
@@ -151,6 +155,7 @@ class GameView(context: Context, private val sounds: Sounds) : View(context) {
     private val pt = FloatArray(2)
 
     private val modeBtn = RectF(1420f, 770f, 1590f, 850f)
+    private val menuBtn = RectF(20f, 20f, 180f, 90f)
 
     private val vibrator: Vibrator? =
         if (Build.VERSION.SDK_INT >= 31) {
@@ -418,7 +423,10 @@ class GameView(context: Context, private val sounds: Sounds) : View(context) {
                 val x = (e.getX(i) - offX) / scale
                 val y = (e.getY(i) - offY) / scale
                 val id = e.getPointerId(i)
-                if (modeBtn.contains(x, y)) {
+                if (menuBtn.contains(x, y)) {
+                    onMenu()
+                    return true
+                } else if (modeBtn.contains(x, y)) {
                     autoMode = !autoMode
                     sounds.click(0.5f)
                     vibrate(10)
@@ -1164,6 +1172,7 @@ class GameView(context: Context, private val sounds: Sounds) : View(context) {
         }
 
         drawButton(c, modeBtn, if (autoMode) "SERİ" else "TEK")
+        drawButton(c, menuBtn, "MENÜ")
     }
 
     private fun drawButton(c: Canvas, r: RectF, label: String) {

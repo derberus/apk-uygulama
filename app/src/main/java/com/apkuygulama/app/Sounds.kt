@@ -35,6 +35,8 @@ class Sounds(context: Context) {
     private val shotId: Int
     private val clickId: Int
     private val magDropId: Int
+    private val sniperId: Int
+    private val impactId: Int
     // Gerçek kayıtlar (CC0): res/raw klasöründe
     private val magOutId: Int = pool.load(context, R.raw.mag_out, 1)
     private val magInId: Int = pool.load(context, R.raw.mag_in, 1)
@@ -53,6 +55,8 @@ class Sounds(context: Context) {
         shotId = load(dir, "shot2.wav", synthGunshot())
         clickId = load(dir, "click.wav", synthDryClick())
         magDropId = load(dir, "mag_drop.wav", synthMagDrop())
+        sniperId = load(dir, "sniper.wav", synthSniper())
+        impactId = load(dir, "impact.wav", synthImpact())
     }
 
     fun shot() { pool.play(shotId, 1f, 1f, 3, 0, 0.9f + Random.nextFloat() * 0.08f) }
@@ -69,6 +73,9 @@ class Sounds(context: Context) {
     fun magDrop(volume: Float) {
         pool.play(magDropId, volume, volume, 0, 0, 0.9f + Random.nextFloat() * 0.2f)
     }
+
+    fun sniperShot() { pool.play(sniperId, 1f, 1f, 3, 0, 0.95f + Random.nextFloat() * 0.06f) }
+    fun impact() { pool.play(impactId, 1f, 1f, 2, 0, 1f) }
 
     fun release() = pool.release()
 
@@ -140,6 +147,74 @@ class Sounds(context: Context) {
         val fade = (0.25f * sr).toInt()
         for (j in 0 until fade) out[n - 1 - j] *= j.toFloat() / fade
         return normalize(out, 2.6f)
+    }
+
+    /**
+     * Keskin nişancı tüfeği: tabancadan daha uzun ve kalın patlama;
+     * açık havada uzaktaki binalardan geri dönen, boğuklaşmış yankılar.
+     */
+    private fun synthSniper(): FloatArray {
+        val n = (sr * 2.8f).toInt()
+        val rnd = Random(21)
+        val crack = FloatArray(n)
+        val bark = FloatArray(n)
+        val body = FloatArray(n)
+        val boom = FloatArray(n)
+        var bpHi = 0f
+        var bpLo = 0f
+        var lp1 = 0f
+        var lp2 = 0f
+        var phase = 0.0
+        for (i in 0 until n) {
+            val t = i.toFloat() / sr
+            val noise = rnd.nextFloat() * 2f - 1f
+            crack[i] = noise * exp(-t * 200f)
+            bpHi += (noise - bpHi) * 0.15f
+            bpLo += (bpHi - bpLo) * 0.02f
+            bark[i] = (bpHi - bpLo) * exp(-t * 7f)
+            val k = 0.008f + 0.12f * exp(-t * 10f)
+            lp1 += (noise - lp1) * k
+            lp2 += (lp1 - lp2) * k
+            body[i] = lp2 * exp(-t * 3f)
+            val f = 26.0 + 100.0 * exp(-t * 12.0)
+            phase += 2 * PI * f / sr
+            boom[i] = (sin(phase) * exp(-t * 3.5)).toFloat()
+        }
+        peak(crack); peak(bark); peak(body); peak(boom)
+        val dry = FloatArray(n)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sr
+            val attack = min(1f, t / 0.0003f)
+            dry[i] = tanh((crack[i] * 0.9f + bark[i] + body[i] + boom[i] * 1.3f) * attack * 2.6f)
+        }
+        // Yankılar uzaktan geldiği için tizleri kaybolmuş olur
+        val dark = FloatArray(n)
+        var lp = 0f
+        for (i in 0 until n) { lp += (dry[i] - lp) * 0.08f; dark[i] = lp }
+        peak(dark)
+        val out = dry.copyOf()
+        val echoes = arrayOf(0.29f to 0.42f, 0.47f to 0.3f, 0.74f to 0.22f, 1.05f to 0.15f, 1.45f to 0.09f)
+        for ((delay, gain) in echoes) {
+            val off = (delay * sr).toInt()
+            for (i in off until n) out[i] += dark[i - off] * gain
+        }
+        val fade = (0.4f * sr).toInt()
+        for (j in 0 until fade) out[n - 1 - j] *= j.toFloat() / fade
+        return normalize(out, 2.4f)
+    }
+
+    /** Uzaktaki hedefe isabet: boğuk bir "tok" ses. */
+    private fun synthImpact(): FloatArray {
+        val out = FloatArray((sr * 0.3f).toInt())
+        val rnd = Random(8)
+        hit(out, 0f, floatArrayOf(85f, 140f), 22f, 0f, 1f, rnd)
+        var lp = 0f
+        for (i in out.indices) {
+            val t = i.toFloat() / sr
+            lp += ((rnd.nextFloat() * 2f - 1f) - lp) * 0.1f
+            out[i] += lp * exp(-t * 40f) * 2.5f
+        }
+        return normalize(out, 1.5f)
     }
 
     private fun synthDryClick(): FloatArray {

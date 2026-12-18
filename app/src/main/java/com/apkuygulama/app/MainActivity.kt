@@ -12,7 +12,7 @@ import android.view.WindowManager
 class MainActivity : Activity() {
 
     private lateinit var sounds: Sounds
-    private lateinit var gameView: GameView
+    private var current: View? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,9 +26,31 @@ class MainActivity : Activity() {
         }
 
         sounds = Sounds(this)
-        gameView = GameView(this, sounds)
-        setContentView(gameView)
+        showMenu()
         hideSystemBars()
+    }
+
+    private fun show(v: View) {
+        pauseCurrent()
+        current = v
+        setContentView(v)
+    }
+
+    private fun showMenu() = show(MenuView(this, { showPistol() }, { showSniper() }))
+    private fun showPistol() = show(GameView(this, sounds) { showMenu() })
+    private fun showSniper() = show(SniperView(this, sounds) { showMenu() })
+
+    private fun pauseCurrent() {
+        when (val v = current) {
+            is GameView -> v.pause()
+            is SniperView -> v.pause()
+        }
+    }
+
+    @Deprecated("Geri tuşu: oyundan menüye döner")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (current is MenuView) super.onBackPressed() else showMenu()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -38,7 +60,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
-        gameView.pause()
+        pauseCurrent()
     }
 
     override fun onDestroy() {
