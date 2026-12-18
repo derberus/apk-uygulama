@@ -36,9 +36,9 @@ class MainActivity : Activity() {
         setContentView(v)
     }
 
-    private fun showMenu() = show(MenuView(this, { showPistol() }, { showSniper() }))
-    private fun showPistol() = show(GameView(this, sounds) { showMenu() })
-    private fun showSniper() = show(SniperView(this, sounds) { showMenu() })
+    private fun showMenu(): Unit = show(MenuView(this, { showPistol() }, { showSniper() }))
+    private fun showPistol(): Unit = show(GameView(this, sounds) { showMenu() })
+    private fun showSniper(): Unit = show(SniperView(this, sounds) { showMenu() })
 
     private fun pauseCurrent() {
         when (val v = current) {
