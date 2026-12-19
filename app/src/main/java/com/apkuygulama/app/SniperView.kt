@@ -9,7 +9,10 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -61,7 +64,27 @@ class SniperView(
         const val VIEW_W = VW / WS
         const val VIEW_H = VH / WS
         const val MAX_AMMO = 5
-        const val CAM_FLIGHT = 1.1f
+        const val CAM_FLIGHT = 2.4f
+
+        // 3B hazırlanmış insan resimleri (tools/people_render.py): katman başına bir şerit
+        const val SPR_W = 128
+        const val SPR_H = 240
+        const val SPR_AX = 64f
+        const val SPR_AY = 226f
+        const val SPR_PPM = 120f
+        const val SPR_IDLE = 14
+        const val SPR_LYING_X = 15 * SPR_W
+        const val SPR_LW = 320
+        const val SPR_LH = 160
+        const val SPR_LAX = 160f
+        const val SPR_LAY = 92f
+        // katmanlar: deri, üst giysi, pantolon, ayakkabı, saç, şapka
+        const val L_SKIN = 0
+        const val L_TOP = 1
+        const val L_PANTS = 2
+        const val L_SHOES = 3
+        const val L_HAIR = 4
+        const val L_HAT = 5
 
         const val ST_BRIEF = 0
         const val ST_PLAY = 1
@@ -95,6 +118,20 @@ class SniperView(
             val ids = intArrayOf(R.drawable.city_00, R.drawable.city_01, R.drawable.city_10, R.drawable.city_11)
             val arr = Array(4) { BitmapFactory.decodeResource(ctx.resources, ids[it], opts) }
             tiles = arr
+            return arr
+        }
+
+        private var people: Array<Bitmap>? = null
+
+        fun loadPeople(ctx: Context): Array<Bitmap> {
+            people?.let { return it }
+            val opts = BitmapFactory.Options().apply { inScaled = false }
+            val ids = intArrayOf(
+                R.drawable.people_skin, R.drawable.people_top, R.drawable.people_pants,
+                R.drawable.people_shoes, R.drawable.people_hair, R.drawable.people_hat
+            )
+            val arr = Array(ids.size) { BitmapFactory.decodeResource(ctx.resources, ids[it], opts) }
+            people = arr
             return arr
         }
     }
@@ -173,12 +210,31 @@ class SniperView(
         val s get() = ppm(y)
         val headY get() = y - 1.66f * s
         private val tmp = FloatArray(2)
+        var faceLeft = Random.nextBoolean()
+        /** Her katman için kişinin rengi (akşam ışığına ve pusa uydurulmuş). */
+        private val filters = arrayOfNulls<PorterDuffColorFilter>(6)
 
-        init { place() }
+        init {
+            place()
+            val hz = ((420f - y) / 320f).coerceIn(0f, 0.45f)
+            val shoes = intArrayOf(Color.rgb(30, 26, 22), Color.rgb(20, 20, 22), Color.rgb(210, 210, 205), Color.rgb(90, 60, 40))
+            val cols = intArrayOf(skin, jacket, pants, shoes[Random.nextInt(shoes.size)], hair, if (hat != 0) hat else hair)
+            for (i in 0 until 6) {
+                val c = tone(cols[i], hz * 0.8f)
+                // Resimler gri tonlu ışıklı; renkle çarpılınca biraz kararır, bu yüzden hafif aç
+                val boost = Color.rgb(
+                    min(255, (Color.red(c) * 1.12f).toInt()),
+                    min(255, (Color.green(c) * 1.12f).toInt()),
+                    min(255, (Color.blue(c) * 1.12f).toInt())
+                )
+                filters[i] = PorterDuffColorFilter(boost, PorterDuff.Mode.MULTIPLY)
+            }
+        }
 
         private fun place() {
             val p = path ?: return
             p.at(t, tmp)
+            if (abs(tmp[0] - x) > 0.01f) faceLeft = tmp[0] < x
             x = tmp[0]
             y = tmp[1]
         }
@@ -215,7 +271,7 @@ class SniperView(
                     val p = path
                     if (p != null) {
                         t += dir * 4.5f * s * dt
-                        phase += dt * 16f
+                        phase += dt * 11f
                         if (t <= 0f || t >= p.len) state = P_GONE else place()
                     } else {
                         stateT -= dt
@@ -249,80 +305,38 @@ class SniperView(
         fun draw(c: Canvas) {
             if (state == P_GONE) return
             val s = this.s
-            // Uzaktakiler fotoğraftaki pus ile hafifçe solar; hepsi akşam ışığına uydurulur
             val hz = ((420f - y) / 320f).coerceIn(0f, 0.45f)
             // Yerdeki yumuşak gölge (fotoğrafta ışık soldan geliyor)
             shadow.alpha = (70 * (1f - hz)).toInt()
             c.drawOval(x - 0.2f * s, y - 0.08f * s, x + 0.7f * s, y + 0.1f * s, shadow)
             shadow.alpha = (45 * (1f - hz)).toInt()
             c.drawOval(x - 0.3f * s, y - 0.12f * s, x + 0.9f * s, y + 0.15f * s, shadow)
+
+            val k = s / SPR_PPM
             c.save()
             c.translate(x, y)
-            if (state == P_DEAD) c.rotate(fall * 86f * fallDir)
-            val moving = state == P_WALK || state == P_PANIC
-            val sw = if (moving) sin(phase) * (if (state == P_PANIC) 0.36f else 0.22f) else 0f
-            val bob = if (moving) abs(sin(phase)) * 0.03f * s else 0f
-            c.translate(0f, -bob)
-            val pc = tone(pants, hz)
-            val jc = tone(jacket, hz)
-            val sk = tone(skin, hz)
-
-            // Bacaklar: arkadaki bacak daha koyu
-            limb.strokeWidth = 0.15f * s
-            limb.color = shadeC(pc, 0.7f)
-            c.drawLine(0.05f * s, -0.92f * s, -sw * s + 0.05f * s, -0.08f * s, limb)
-            limb.color = pc
-            c.drawLine(-0.05f * s, -0.92f * s, sw * s - 0.05f * s, -0.08f * s, limb)
-            fill.color = tone(Color.rgb(28, 25, 22), hz)
-            c.drawOval(-sw * s - 0.06f * s, -0.11f * s, -sw * s + 0.16f * s, 0f, fill)
-            c.drawOval(sw * s - 0.16f * s, -0.11f * s, sw * s + 0.06f * s, 0f, fill)
-
-            // Arkadaki kol
-            limb.strokeWidth = 0.1f * s
-            limb.color = shadeC(jc, 0.62f)
-            c.drawLine(0.19f * s, -1.4f * s, (0.22f + sw * 0.45f) * s, -0.9f * s, limb)
-
-            // Gövde: omuzlardan kalçaya daralan ceket
-            body.reset()
-            body.moveTo(-0.2f * s, -1.46f * s)
-            body.quadTo(0f, -1.52f * s, 0.2f * s, -1.46f * s)
-            body.lineTo(0.17f * s, -0.86f * s)
-            body.quadTo(0f, -0.82f * s, -0.17f * s, -0.86f * s)
-            body.close()
-            fill.color = jc
-            c.drawPath(body, fill)
-            // Sağ yarı gölgede, sol kenarda ince ışık
-            c.save()
-            c.clipRect(0.02f * s, -1.6f * s, 0.3f * s, -0.8f * s)
-            fill.color = Color.argb(80, 0, 0, 0)
-            c.drawPath(body, fill)
-            c.restore()
-            limb.strokeWidth = 0.025f * s
-            limb.color = Color.argb(70, 255, 240, 220)
-            c.drawLine(-0.19f * s, -1.44f * s, -0.165f * s, -0.9f * s, limb)
-            // Kemer çizgisi
-            fill.color = Color.argb(60, 0, 0, 0)
-            c.drawRect(-0.17f * s, -0.93f * s, 0.17f * s, -0.88f * s, fill)
-
-            // Öndeki kol ve el
-            limb.strokeWidth = 0.1f * s
-            limb.color = jc
-            c.drawLine(-0.19f * s, -1.4f * s, (-0.22f - sw * 0.45f) * s, -0.9f * s, limb)
-            fill.color = sk
-            c.drawCircle((-0.22f - sw * 0.45f) * s, -0.87f * s, 0.045f * s, fill)
-
-            // Boyun ve baş
-            c.drawRect(-0.045f * s, -1.56f * s, 0.045f * s, -1.47f * s, fill)
-            c.drawOval(-0.1f * s, -1.78f * s, 0.1f * s, -1.54f * s, fill)
-            fill.color = Color.argb(60, 0, 0, 0)
-            c.drawOval(0.005f * s, -1.78f * s, 0.1f * s, -1.54f * s, fill)
-            if (hat != 0) {
-                fill.color = tone(hat, hz)
-                c.drawRoundRect(-0.105f * s, -1.88f * s, 0.105f * s, -1.71f * s, 0.03f * s, 0.03f * s, fill)
-                c.drawRect(-0.17f * s, -1.74f * s, 0.17f * s, -1.71f * s, fill)
+            val lying = state == P_DEAD && fall > 0.9f
+            if (lying) {
+                c.scale(if (fallDir > 0) k else -k, k)
+                sprSrc.set(SPR_LYING_X, 0, SPR_LYING_X + SPR_LW, SPR_LH)
+                sprDst.set(-SPR_LAX, -SPR_LAY, SPR_LW - SPR_LAX, SPR_LH - SPR_LAY)
             } else {
-                fill.color = tone(hair, hz)
-                c.drawArc(-0.105f * s, -1.8f * s, 0.105f * s, -1.6f * s, 170f, 200f, true, fill)
+                if (state == P_DEAD) c.rotate(fall * 80f * fallDir)
+                c.scale(if (faceLeft) k else -k, k)
+                val twoPi = (2.0 * Math.PI).toFloat()
+                val frame = when (state) {
+                    P_WALK -> ((phase / twoPi * 8f).toInt() % 8 + 8) % 8
+                    P_PANIC -> 8 + ((phase / twoPi * 6f).toInt() % 6 + 6) % 6
+                    else -> SPR_IDLE
+                }
+                sprSrc.set(frame * SPR_W, 0, frame * SPR_W + SPR_W, SPR_H)
+                sprDst.set(-SPR_AX, -SPR_AY, SPR_W - SPR_AX, SPR_H - SPR_AY)
+            }
+            for (l in 0 until 6) {
+                if (l == L_HAIR && hat != 0) continue
+                if (l == L_HAT && hat == 0) continue
+                sprPaint.colorFilter = filters[l]
+                c.drawBitmap(peopleBmp[l], sprSrc, sprDst, sprPaint)
             }
             c.restore()
         }
@@ -350,6 +364,11 @@ class SniperView(
     private var level = prefs.getInt(KEY_LEVEL, 1)
     private var gold = prefs.getInt(KEY_GOLD, 0)
     private val photo: Array<Bitmap> = loadTiles(context)
+    private val peopleBmp: Array<Bitmap> = loadPeople(context)
+    private val bulletBmp: Bitmap = BitmapFactory.decodeResource(
+        context.resources, R.drawable.bullet_cam, BitmapFactory.Options().apply { inScaled = false }
+    )
+    private val bulletDst = RectF()
 
     private val people = ArrayList<Person>()
     private val drawOrder = ArrayList<Person>()
@@ -392,6 +411,7 @@ class SniperView(
     private var camZ0 = 5f
     private var camHead = false
     private var camImpactDone = false
+    private var camZEnd = 20f
 
     private var resultSuccess = false
     private var resultReason = ""
@@ -427,6 +447,9 @@ class SniperView(
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val limb = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+    private val sprPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val sprSrc = Rect()
+    private val sprDst = RectF()
     private val body = Path()
     private val photoPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val black = Paint().apply { color = Color.BLACK }
@@ -469,8 +492,14 @@ class SniperView(
     private val btnStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(120, 255, 255, 255); style = Paint.Style.STROKE; strokeWidth = 3f
     }
-    private val bulletPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(200, 170, 90) }
     private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private val vignette = Paint().apply {
+        shader = RadialGradient(
+            VW / 2f, VH / 2f, VW * 0.62f,
+            intArrayOf(Color.argb(0, 0, 0, 0), Color.argb(0, 0, 0, 0), Color.argb(170, 0, 0, 0)),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+        )
+    }
 
     private val scopeClip = Path().apply { addCircle(SCX, SCY, SCOPE_R, Path.Direction.CW) }
     private val scopeMask = Path().apply {
@@ -722,6 +751,8 @@ class SniperView(
         camZ0 = zoom
         camHead = head
         camImpactDone = false
+        // Sonunda hedef ekranın yarısından biraz fazlasını kaplasın
+        camZEnd = (VH * 0.6f / (1.8f * target.s)).coerceIn(camZ0 + 2f, 30f)
         dragId = -1
         holdingBreath = false
     }
@@ -731,7 +762,8 @@ class SniperView(
         target.kill()
         sounds.impact()
         val s = target.s
-        puffs.add(Puff(camToX + 0.3f * s, camToY, 0.2f * s, 0.8f * s, Color.rgb(170, 160, 145)))
+        puffs.add(Puff(camToX, camToY, 0.12f * s, 0.9f * s, Color.rgb(150, 25, 25)))
+        puffs.add(Puff(camToX + 0.4f * s, camToY + 0.2f * s, 0.1f * s, 0.6f * s, Color.rgb(170, 160, 145)))
         alertAll(camToX)
     }
 
@@ -1070,41 +1102,70 @@ class SniperView(
         c.drawText("Mesafe: $dist     x${zoom.roundToInt()}", SCX, 875f, textCenter)
     }
 
+    /**
+     * Mermi kamerası: kamera merminin arkasına geçer ve onunla birlikte hedefe doğru süzülür.
+     * Dünya sabit hızla yaklaşıyormuş gibi büyür; mermi ekranda kalır, sonunda hedefe girer.
+     */
     private fun drawBulletCam(c: Canvas) {
         val f = min(1f, camT / CAM_FLIGHT)
-        val e = f * f * (3f - 2f * f)
-        val cx = camFromX + (camToX - camFromX) * e
-        val cy = camFromY + (camToY - camFromY) * e
-        val z = min(MAX_Z * 1.6f, camZ0 * (1f + 0.6f * e))
+        // Yakınlaşma: kalan mesafe azaldıkça görüntü büyür (gerçek uçuş hissi)
+        val kk = 1f - camZ0 / camZEnd
+        val z = if (camImpactDone) camZEnd * (1f + 0.05f * min(1f, (camT - CAM_FLIGHT))) else camZ0 / (1f - kk * f)
+        // Merkez, nişan noktasından vuruş noktasına kayar; mermi düşüşü ve rüzgâr kayması bu yolda görünür
+        val g = f
+        val wob = if (camImpactDone) 0f else sin(camT * 9f) * 1.2f / z
+        val cx = camFromX + (camToX - camFromX) * g + wob
+        val cy = camFromY + (camToY - camFromY) * g
         c.save()
         c.translate(VW / 2f, VH / 2f)
+        c.rotate(if (camImpactDone) 0f else sin(camT * 2.3f) * 2.5f)
         c.scale(z, z)
         c.translate(-cx, -cy)
-        drawWorld(c, cx - VW / 2f / z - 5f, cx + VW / 2f / z + 5f, cy - VH / 2f / z - 5f, cy + VH / 2f / z + 5f, z)
+        drawWorld(c, cx - VW / 1.6f / z, cx + VW / 1.6f / z, cy - VW / 1.6f / z, cy + VW / 1.6f / z, z)
         c.restore()
 
         if (!camImpactDone) {
-            val tx = VW / 2f + (camToX - cx) * z
-            val ty = VH / 2f + (camToY - cy) * z
-            val sx = VW / 2f
-            val sy = VH + 60f
-            val bx = sx + (tx - sx) * f
-            val by = sy + (ty - sy) * f
-            val tf = max(0f, f - 0.3f)
-            val trx = sx + (tx - sx) * tf
-            val trY = sy + (ty - sy) * tf
-            trailPaint.shader = LinearGradient(
-                trx, trY, bx, by, Color.argb(0, 255, 255, 255), Color.argb(200, 255, 255, 255), Shader.TileMode.CLAMP
-            )
-            trailPaint.strokeWidth = 10f * (1.2f - f)
-            c.drawLine(trx, trY, bx, by, trailPaint)
-            val ang = Math.toDegrees(atan2((ty - sy).toDouble(), (tx - sx).toDouble())).toFloat()
-            val size = 26f * (1.3f - f)
-            c.save()
-            c.translate(bx, by)
-            c.rotate(ang)
-            c.drawOval(-size, -size * 0.32f, size, size * 0.32f, bulletPaint)
-            c.restore()
+            // Hız çizgileri: ekranın ortasından dışa doğru akar
+            trailPaint.shader = null
+            for (i in 0 until 26) {
+                val ang = i * 2.39996f
+                val ph = (camT * 2.2f + i * 0.37f) % 1f
+                val r0 = 120f + ph * 700f
+                val r1 = r0 + 60f + ph * 160f
+                trailPaint.color = Color.argb((90 * ph).toInt(), 255, 255, 255)
+                trailPaint.strokeWidth = 1.5f + ph * 3f
+                val ca = kotlin.math.cos(ang)
+                val sa = sin(ang)
+                c.drawLine(VW / 2f + ca * r0, VH / 2f + sa * r0 * 0.7f, VW / 2f + ca * r1, VH / 2f + sa * r1 * 0.7f, trailPaint)
+            }
+            // Mermi: burnu ekranın ortasındaki hedefe bakar; son anda hedefe girer
+            val end = ((f - 0.86f) / 0.14f).coerceIn(0f, 1f)
+            val bs = 1.5f * (1f - end * end)
+            if (bs > 0.02f) {
+                val noseX = 304f
+                val noseY = 160f
+                val px = VW / 2f - 70f * (1f - end) + sin(camT * 13f) * 2f
+                val py = VH / 2f + 45f * (1f - end) + sin(camT * 11f + 1f) * 2f
+                // Merminin arkasındaki hava dalgaları
+                for (i in 0 until 4) {
+                    val ph = (camT * 3f + i * 0.25f) % 1f
+                    trailPaint.color = Color.argb((70 * (1f - ph)).toInt(), 255, 255, 255)
+                    trailPaint.strokeWidth = 2f
+                    trailPaint.style = Paint.Style.STROKE
+                    val rx = (40f + ph * 160f) * bs
+                    val cxr = px - (noseX - 140f + ph * 230f) * bs
+                    val cyr = py - (noseY - 200f - ph * 100f) * bs
+                    c.drawOval(cxr - rx * 0.45f, cyr - rx, cxr + rx * 0.45f, cyr + rx, trailPaint)
+                    trailPaint.style = Paint.Style.FILL
+                }
+                bulletDst.set(px - noseX * bs, py - noseY * bs, px + (bulletBmp.width - noseX) * bs, py + (bulletBmp.height - noseY) * bs)
+                c.save()
+                c.rotate(sin(camT * 17f) * 1.5f, px, py)
+                c.drawBitmap(bulletBmp, null, bulletDst, photoPaint)
+                c.restore()
+            }
+            // Kenar kararması
+            c.drawRect(0f, 0f, VW, VH, vignette)
         }
         c.drawRect(0f, 0f, VW, 80f, black)
         c.drawRect(0f, VH - 80f, VW, VH, black)
@@ -1116,7 +1177,8 @@ class SniperView(
                 c.drawText("KAFADAN VURUŞ!", VW / 2f, 290f, bigText)
             }
         } else {
-            c.drawText("AĞIR ÇEKİM", VW / 2f, 55f, textCenter)
+            val dLeft = ((1f - f) * distAt(camToY)).roundToInt()
+            c.drawText("AĞIR ÇEKİM  •  $dLeft m", VW / 2f, 55f, textCenter)
         }
     }
 
