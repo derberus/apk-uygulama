@@ -16,6 +16,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
@@ -779,9 +781,46 @@ class SniperView(
     private var quoteLines = listOf<String>()
     private var lastQuote = -1
 
+    // Sözü sesli okumak için telefonun kendi Türkçe seslendirmesi
+    @Volatile private var ttsReady = false
+    @Volatile private var speechDone = true
+    private var speaking = false
+    private var typeRate = 22f
+    private var quoteAll = 0f
+    private var tts: TextToSpeech? = null
+
+    init {
+        tts = TextToSpeech(context.applicationContext) { status ->
+            val t = tts
+            if (status == TextToSpeech.SUCCESS && t != null) {
+                val r = t.setLanguage(java.util.Locale("tr", "TR"))
+                if (r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED) {
+                    t.setPitch(0.78f)       // kalın, ağır bir ses
+                    t.setSpeechRate(0.82f)  // yavaş ve etkileyici
+                    t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) { speechDone = true }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) { speechDone = true }
+                    })
+                    ttsReady = true
+                }
+            }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
+        ttsReady = false
+    }
+
     private fun startQuote(ax: Float, ay: Float, ix: Float, iy: Float, head: Boolean) {
         state = ST_QUOTE
         quoteT = 0f
+        quoteAll = 0f
         camFromX = ax
         camFromY = ay
         camToX = ix
@@ -794,8 +833,19 @@ class SniperView(
         lastQuote = i
         quoteText = QUOTES[i]
         quoteLines = wrapQuote(quoteText)
+        val t = tts
+        speaking = ttsReady && t != null
+        if (speaking && t != null) {
+            speechDone = false
+            val params = android.os.Bundle()
+            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
+            t.speak(quoteText, TextToSpeech.QUEUE_FLUSH, params, "soz")
+            typeRate = 13f  // yazı, okunan sesle aynı hızda ilerler
+        } else {
+            typeRate = 22f
+        }
         // açılış + harf harf yazma + okuma süresi + kapanış
-        quoteDur = 0.6f + quoteText.length / 22f + 1.4f + 0.5f
+        quoteDur = 0.6f + quoteText.length / typeRate + (if (speaking) 0.9f else 1.4f) + 0.5f
     }
 
     private fun wrapQuote(t: String): List<String> {
@@ -815,7 +865,7 @@ class SniperView(
         fill.color = Color.argb((175 * a).toInt(), 0, 0, 0)
         c.drawRect(0f, 0f, VW, VH, fill)
         // Harf harf yazılır
-        val shown = (((t - 0.6f) * 22f).toInt()).coerceIn(0, quoteText.length)
+        val shown = (((t - 0.6f) * typeRate).toInt()).coerceIn(0, quoteText.length)
         var used = 0
         val lineH = 74f
         val y0 = VH / 2f - (quoteLines.size - 1) * lineH / 2f + 18f
@@ -891,7 +941,11 @@ class SniperView(
         if (state == ST_QUOTE) {
             // Dünya donar; söz bitince tetik çekilir
             quoteT += dtReal
+            quoteAll += dtReal
+            // Ses okunurken kapanmayı beklet (en çok 10 saniye)
+            if (speaking && !speechDone && quoteT >= quoteDur - 0.5f && quoteAll < 10f) quoteT = quoteDur - 0.5f
             if (quoteT >= quoteDur) {
+                speaking = false
                 sounds.sniperShot()
                 recoil = 1f
                 startBulletCam(camFromX, camFromY, camToX, camToY, camHead)
@@ -1016,7 +1070,11 @@ class SniperView(
                     sounds.click(0.5f)
                 } else if (menuBtn.contains(x, y)) onMenu()
             }
-            ST_QUOTE -> quoteT = max(quoteT, quoteDur - 0.5f)
+            ST_QUOTE -> {
+                tts?.stop()
+                speechDone = true
+                quoteT = max(quoteT, quoteDur - 0.5f)
+            }
             ST_RESULT -> {
                 if (resultMain.contains(x, y)) {
                     buildMission()
