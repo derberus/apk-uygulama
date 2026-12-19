@@ -479,7 +479,12 @@ class SniperView(
         addCircle(SCX, SCY, SCOPE_R, Path.Direction.CW)
     }
     private val triPath = Path()
-    private val rifle = RifleArt()
+    // Birinci şahıs tüfek ve eller: 3B olarak önceden hesaplanmış, saydam arka planlı resim
+    private val rifleBmp: Bitmap = BitmapFactory.decodeResource(
+        context.resources, R.drawable.rifle_fp,
+        BitmapFactory.Options().apply { inScaled = false }
+    )
+    private val rifleDst = RectF()
     private val objPanel = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 10, 12, 16) }
     private val objText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 28f; textAlign = Paint.Align.CENTER
@@ -831,8 +836,9 @@ class SniperView(
                             aimX = (aimX + dx / zoom * 0.8f).coerceIn(0f, WORLD_W)
                             aimY = (aimY + dy / zoom * 0.8f).coerceIn(0f, WORLD_H)
                         } else {
-                            camX = (camX - dx / WS).coerceIn(0f, WORLD_W - VIEW_W)
-                            camY = (camY - dy / WS).coerceIn(0f, WORLD_H - VIEW_H)
+                            // Parmak hangi yöne giderse bakış da o yöne döner (dürbündeki gibi)
+                            camX = (camX + dx / WS).coerceIn(0f, WORLD_W - VIEW_W)
+                            camY = (camY + dy / WS).coerceIn(0f, WORLD_H - VIEW_H)
                         }
                     } else if (id == zoomId) {
                         setZoom(y)
@@ -992,7 +998,13 @@ class SniperView(
         // Üstünde durduğumuz çatının beton kenarı ve tüfek
         c.drawPath(ledgePath, ledgePaint)
         c.drawLine(0f, 835f, VW, 805f, ledgeEdge)
-        if (state == ST_PLAY || state == ST_BRIEF) rifle.draw(c)
+        if (state == ST_PLAY || state == ST_BRIEF) {
+            // Resim 1,5 kat çözünürlükte; nefes alırken çok hafif oynar
+            val bx = 616.7f + sin(swayTime * 0.9f) * 3f
+            val by = 468f + sin(swayTime * 1.4f + 1f) * 2.5f + 4f
+            rifleDst.set(bx, by, bx + rifleBmp.width / 1.5f, by + rifleBmp.height / 1.5f)
+            c.drawBitmap(rifleBmp, null, rifleDst, photoPaint)
+        }
         if (target.alive) {
             // Hedef ekranın dışındaysa kenarda onu gösteren ok
             val sx = (target.x - camX) * WS
