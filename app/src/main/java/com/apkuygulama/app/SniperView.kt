@@ -54,8 +54,12 @@ class SniperView(
         const val SCY = 440f
         const val SCOPE_R = 390f
         const val BULLET_V = 850f
-        const val MIN_Z = 2.5f
-        const val MAX_Z = 8f
+        const val MIN_Z = 3.5f
+        const val MAX_Z = 10f
+        /** Geniş bakışta fotoğraf bu kadar büyütülür; insanlar daha yakın görünür. */
+        const val WS = 1.7f
+        const val VIEW_W = VW / WS
+        const val VIEW_H = VH / WS
         const val MAX_AMMO = 5
         const val CAM_FLIGHT = 1.1f
 
@@ -245,52 +249,80 @@ class SniperView(
         fun draw(c: Canvas) {
             if (state == P_GONE) return
             val s = this.s
-            // Uzaktakiler fotoğraftaki pus ile hafifçe solar
+            // Uzaktakiler fotoğraftaki pus ile hafifçe solar; hepsi akşam ışığına uydurulur
             val hz = ((420f - y) / 320f).coerceIn(0f, 0.45f)
-            // Yerdeki yumuşak gölge
-            shadow.alpha = (90 * (1f - hz)).toInt()
-            c.drawOval(x - 0.32f * s + 0.25f * s, y - 0.07f * s, x + 0.32f * s + 0.25f * s, y + 0.09f * s, shadow)
+            // Yerdeki yumuşak gölge (fotoğrafta ışık soldan geliyor)
+            shadow.alpha = (70 * (1f - hz)).toInt()
+            c.drawOval(x - 0.2f * s, y - 0.08f * s, x + 0.7f * s, y + 0.1f * s, shadow)
+            shadow.alpha = (45 * (1f - hz)).toInt()
+            c.drawOval(x - 0.3f * s, y - 0.12f * s, x + 0.9f * s, y + 0.15f * s, shadow)
             c.save()
             c.translate(x, y)
             if (state == P_DEAD) c.rotate(fall * 86f * fallDir)
             val moving = state == P_WALK || state == P_PANIC
-            val sw = if (moving) sin(phase) * (if (state == P_PANIC) 0.42f else 0.28f) else 0f
-            val pc = mix(pants, hz)
-            val jc = mix(jacket, hz)
-            // Bacaklar ve ayakkabılar
+            val sw = if (moving) sin(phase) * (if (state == P_PANIC) 0.36f else 0.22f) else 0f
+            val bob = if (moving) abs(sin(phase)) * 0.03f * s else 0f
+            c.translate(0f, -bob)
+            val pc = tone(pants, hz)
+            val jc = tone(jacket, hz)
+            val sk = tone(skin, hz)
+
+            // Bacaklar: arkadaki bacak daha koyu
+            limb.strokeWidth = 0.15f * s
+            limb.color = shadeC(pc, 0.7f)
+            c.drawLine(0.05f * s, -0.92f * s, -sw * s + 0.05f * s, -0.08f * s, limb)
             limb.color = pc
-            limb.strokeWidth = 0.16f * s
-            c.drawLine(-0.06f * s, -0.9f * s, sw * s - 0.04f * s, -0.06f * s, limb)
-            c.drawLine(0.06f * s, -0.9f * s, -sw * s + 0.04f * s, -0.06f * s, limb)
-            fill.color = mix(Color.rgb(25, 22, 20), hz)
-            c.drawOval(sw * s - 0.13f * s, -0.1f * s, sw * s + 0.11f * s, 0.01f * s, fill)
-            c.drawOval(-sw * s - 0.11f * s, -0.1f * s, -sw * s + 0.13f * s, 0.01f * s, fill)
-            // Gövde: ışık soldan, sağ yarısı gölgede
+            c.drawLine(-0.05f * s, -0.92f * s, sw * s - 0.05f * s, -0.08f * s, limb)
+            fill.color = tone(Color.rgb(28, 25, 22), hz)
+            c.drawOval(-sw * s - 0.06f * s, -0.11f * s, -sw * s + 0.16f * s, 0f, fill)
+            c.drawOval(sw * s - 0.16f * s, -0.11f * s, sw * s + 0.06f * s, 0f, fill)
+
+            // Arkadaki kol
+            limb.strokeWidth = 0.1f * s
+            limb.color = shadeC(jc, 0.62f)
+            c.drawLine(0.19f * s, -1.4f * s, (0.22f + sw * 0.45f) * s, -0.9f * s, limb)
+
+            // Gövde: omuzlardan kalçaya daralan ceket
+            body.reset()
+            body.moveTo(-0.2f * s, -1.46f * s)
+            body.quadTo(0f, -1.52f * s, 0.2f * s, -1.46f * s)
+            body.lineTo(0.17f * s, -0.86f * s)
+            body.quadTo(0f, -0.82f * s, -0.17f * s, -0.86f * s)
+            body.close()
             fill.color = jc
-            c.drawRoundRect(-0.22f * s, -1.5f * s, 0.22f * s, -0.82f * s, 0.08f * s, 0.08f * s, fill)
-            fill.color = Color.argb(70, 0, 0, 0)
-            c.drawRoundRect(0.02f * s, -1.5f * s, 0.22f * s, -0.82f * s, 0.08f * s, 0.08f * s, fill)
-            // Kollar
+            c.drawPath(body, fill)
+            // Sağ yarı gölgede, sol kenarda ince ışık
+            c.save()
+            c.clipRect(0.02f * s, -1.6f * s, 0.3f * s, -0.8f * s)
+            fill.color = Color.argb(80, 0, 0, 0)
+            c.drawPath(body, fill)
+            c.restore()
+            limb.strokeWidth = 0.025f * s
+            limb.color = Color.argb(70, 255, 240, 220)
+            c.drawLine(-0.19f * s, -1.44f * s, -0.165f * s, -0.9f * s, limb)
+            // Kemer çizgisi
+            fill.color = Color.argb(60, 0, 0, 0)
+            c.drawRect(-0.17f * s, -0.93f * s, 0.17f * s, -0.88f * s, fill)
+
+            // Öndeki kol ve el
+            limb.strokeWidth = 0.1f * s
             limb.color = jc
-            limb.strokeWidth = 0.11f * s
-            c.drawLine(-0.2f * s, -1.43f * s, (-0.23f - sw * 0.5f) * s, -0.9f * s, limb)
-            limb.color = shadeC(jc, 0.75f)
-            c.drawLine(0.2f * s, -1.43f * s, (0.23f + sw * 0.5f) * s, -0.9f * s, limb)
-            fill.color = mix(skin, hz)
-            c.drawCircle((-0.23f - sw * 0.5f) * s, -0.88f * s, 0.05f * s, fill)
-            c.drawCircle((0.23f + sw * 0.5f) * s, -0.88f * s, 0.05f * s, fill)
+            c.drawLine(-0.19f * s, -1.4f * s, (-0.22f - sw * 0.45f) * s, -0.9f * s, limb)
+            fill.color = sk
+            c.drawCircle((-0.22f - sw * 0.45f) * s, -0.87f * s, 0.045f * s, fill)
+
             // Boyun ve baş
-            c.drawRect(-0.05f * s, -1.57f * s, 0.05f * s, -1.48f * s, fill)
-            c.drawOval(-0.11f * s, -1.79f * s, 0.11f * s, -1.54f * s, fill)
-            fill.color = Color.argb(50, 0, 0, 0)
-            c.drawOval(0.0f, -1.79f * s, 0.11f * s, -1.54f * s, fill)
+            c.drawRect(-0.045f * s, -1.56f * s, 0.045f * s, -1.47f * s, fill)
+            c.drawOval(-0.1f * s, -1.78f * s, 0.1f * s, -1.54f * s, fill)
+            fill.color = Color.argb(60, 0, 0, 0)
+            c.drawOval(0.005f * s, -1.78f * s, 0.1f * s, -1.54f * s, fill)
             if (hat != 0) {
-                fill.color = mix(hat, hz)
-                c.drawRect(-0.12f * s, -1.9f * s, 0.12f * s, -1.74f * s, fill)
-                c.drawRect(-0.19f * s, -1.76f * s, 0.19f * s, -1.72f * s, fill)
+                fill.color = tone(hat, hz)
+                c.drawRoundRect(-0.105f * s, -1.88f * s, 0.105f * s, -1.71f * s, 0.03f * s, 0.03f * s, fill)
+                c.drawRect(-0.17f * s, -1.74f * s, 0.17f * s, -1.71f * s, fill)
             } else {
-                fill.color = mix(hair, hz)
-                c.drawArc(-0.115f * s, -1.81f * s, 0.115f * s, -1.6f * s, 180f, 180f, true, fill)
+                fill.color = tone(hair, hz)
+                c.drawArc(-0.105f * s, -1.8f * s, 0.105f * s, -1.6f * s, 170f, 200f, true, fill)
             }
             c.restore()
         }
@@ -330,6 +362,7 @@ class SniperView(
 
     private var state = ST_BRIEF
     private var scoped = false
+    private var camX = 300f
     private var camY = 300f
     private var aimX = 0f
     private var aimY = 0f
@@ -394,6 +427,7 @@ class SniperView(
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val limb = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+    private val body = Path()
     private val photoPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val black = Paint().apply { color = Color.BLACK }
     private val reticle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(10, 10, 10); strokeWidth = 2f }
@@ -446,6 +480,15 @@ class SniperView(
     }
     private val triPath = Path()
     private val rifle = RifleArt()
+    private val objPanel = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 10, 12, 16) }
+    private val objText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 28f; textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    }
+    private val hintText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(220, 255, 255, 255); textSize = 24f; textAlign = Paint.Align.CENTER
+        setShadowLayer(4f, 0f, 2f, Color.BLACK)
+    }
     private val ledgePath = Path().apply {
         moveTo(0f, 835f); lineTo(VW, 805f); lineTo(VW, VH); lineTo(0f, VH); close()
     }
@@ -521,7 +564,8 @@ class SniperView(
         people.add(target)
         targetDesc = spec?.desc ?: "büyük apartmanın balkonlarından birinde"
 
-        camY = (target.y - VH / 2f).coerceIn(0f, WORLD_H - VH)
+        camX = (target.x - VIEW_W / 2f + (rnd.nextFloat() * 2f - 1f) * 350f).coerceIn(0f, WORLD_W - VIEW_W)
+        camY = (target.y - VIEW_H / 2f + (rnd.nextFloat() * 2f - 1f) * 200f).coerceIn(0f, WORLD_H - VIEW_H)
         aimX = target.x + (rnd.nextFloat() * 2f - 1f) * 250f
         aimY = target.y + (rnd.nextFloat() * 2f - 1f) * 120f
 
@@ -787,7 +831,8 @@ class SniperView(
                             aimX = (aimX + dx / zoom * 0.8f).coerceIn(0f, WORLD_W)
                             aimY = (aimY + dy / zoom * 0.8f).coerceIn(0f, WORLD_H)
                         } else {
-                            camY = (camY - dy).coerceIn(0f, WORLD_H - VH)
+                            camX = (camX - dx / WS).coerceIn(0f, WORLD_W - VIEW_W)
+                            camY = (camY - dy / WS).coerceIn(0f, WORLD_H - VIEW_H)
                         }
                     } else if (id == zoomId) {
                         setZoom(y)
@@ -837,7 +882,8 @@ class SniperView(
                     when {
                         exitBtn.contains(x, y) -> {
                             scoped = false
-                            camY = (aimY - VH / 2f).coerceIn(0f, WORLD_H - VH)
+                            camX = (aimX - VIEW_W / 2f).coerceIn(0f, WORLD_W - VIEW_W)
+                            camY = (aimY - VIEW_H / 2f).coerceIn(0f, WORLD_H - VIEW_H)
                         }
                         hypot(x - fireX, y - fireY) < fireR -> fire()
                         boltBtn.contains(x, y) -> bolt()
@@ -856,8 +902,8 @@ class SniperView(
                 } else {
                     if (scopeBtn.contains(x, y)) {
                         scoped = true
-                        aimX = WORLD_W / 2f
-                        aimY = camY + VH / 2f
+                        aimX = camX + VIEW_W / 2f
+                        aimY = camY + VIEW_H / 2f
                         dragId = -1
                     } else if (dragId == -1) {
                         dragId = id; lastX = x; lastY = y
@@ -939,25 +985,32 @@ class SniperView(
 
     private fun drawWide(c: Canvas) {
         c.save()
-        c.translate(0f, -camY)
-        drawWorld(c, 0f, VW, camY, camY + VH, 1f)
+        c.scale(WS, WS)
+        c.translate(-camX, -camY)
+        drawWorld(c, camX, camX + VIEW_W, camY, camY + VIEW_H, WS)
         c.restore()
         // Üstünde durduğumuz çatının beton kenarı ve tüfek
         c.drawPath(ledgePath, ledgePaint)
         c.drawLine(0f, 835f, VW, 805f, ledgeEdge)
         if (state == ST_PLAY || state == ST_BRIEF) rifle.draw(c)
         if (target.alive) {
-            val sy = target.y - camY
-            if (sy < 0f || sy > VH) {
-                val ax = target.x.coerceIn(60f, VW - 60f)
-                val ay = if (sy < 0f) 40f else VH - 40f
-                val d = if (sy < 0f) -1f else 1f
+            // Hedef ekranın dışındaysa kenarda onu gösteren ok
+            val sx = (target.x - camX) * WS
+            val sy = (target.headY - camY) * WS
+            if (sx < 0f || sx > VW || sy < 0f || sy > 800f) {
+                val ax = sx.coerceIn(60f, VW - 60f)
+                val ay = sy.coerceIn(150f, 760f)
+                val ang = Math.toDegrees(atan2((sy - 450f).toDouble(), (sx - VW / 2f).toDouble())).toFloat()
+                c.save()
+                c.translate(ax, ay)
+                c.rotate(ang)
                 triPath.reset()
-                triPath.moveTo(ax, ay + d * 28f)
-                triPath.lineTo(ax - 24f, ay - d * 10f)
-                triPath.lineTo(ax + 24f, ay - d * 10f)
+                triPath.moveTo(30f, 0f)
+                triPath.lineTo(-12f, -24f)
+                triPath.lineTo(-12f, 24f)
                 triPath.close()
                 c.drawPath(triPath, markerPaint)
+                c.restore()
             }
         }
     }
@@ -1092,7 +1145,23 @@ class SniperView(
             c.drawText("YAKIN", zoomRect.centerX(), zoomRect.top - 15f, textCenter)
         } else {
             drawButton(c, scopeBtn, "DÜRBÜN", btnHot)
-            c.drawText("Yukarı aşağı kaydırarak bak, hedefi bul", VW / 2f, 80f, textCenter)
+        }
+        drawObjective(c)
+    }
+
+    /** Görev bilgisi oyun sırasında da, dürbünde de üstte görünür. */
+    private fun drawObjective(c: Canvas) {
+        val line1 = "HEDEF: Kırmızı ceketli, siyah şapkalı adam"
+        val line2 = targetDesc.replaceFirstChar { it.uppercase() } + "  •  ~${(distAt(target.y) / 10f).roundToInt() * 10} m"
+        val w = max(objText.measureText(line1), objText.measureText(line2)) + 40f
+        val top = 52f
+        c.drawRoundRect(VW / 2f - w / 2f, top, VW / 2f + w / 2f, top + 78f, 14f, 14f, objPanel)
+        objText.color = Color.rgb(255, 120, 100)
+        c.drawText(line1, VW / 2f, top + 32f, objText)
+        objText.color = Color.rgb(225, 228, 232)
+        c.drawText(line2, VW / 2f, top + 66f, objText)
+        if (!scoped) {
+            c.drawText("Parmağınla kaydırıp şehre bak, hedefi bulunca DÜRBÜN'e bas", VW / 2f, top + 112f, hintText)
         }
     }
 
@@ -1141,6 +1210,17 @@ class SniperView(
         val g = Color.green(color) + (195 - Color.green(color)) * a
         val b = Color.blue(color) + (200 - Color.blue(color)) * a
         return Color.rgb(r.toInt(), g.toInt(), b.toInt())
+    }
+
+    /** Rengi fotoğrafın akşam ışığına uydurur: biraz soldurur, mavi-gri havaya karıştırır, uzaktakileri puslu yapar. */
+    private fun tone(color: Int, haze: Float): Int {
+        val r = Color.red(color); val g = Color.green(color); val b = Color.blue(color)
+        val gray = (r * 0.3f + g * 0.59f + b * 0.11f)
+        var rr = (r + (gray - r) * 0.3f) * 0.82f + 105f * 0.18f
+        var gg = (g + (gray - g) * 0.3f) * 0.82f + 110f * 0.18f
+        var bb = (b + (gray - b) * 0.3f) * 0.82f + 122f * 0.18f
+        rr += (190f - rr) * haze; gg += (192f - gg) * haze; bb += (198f - bb) * haze
+        return Color.rgb(rr.toInt().coerceIn(0, 255), gg.toInt().coerceIn(0, 255), bb.toInt().coerceIn(0, 255))
     }
 
     private fun shadeC(color: Int, k: Float): Int = Color.rgb(
