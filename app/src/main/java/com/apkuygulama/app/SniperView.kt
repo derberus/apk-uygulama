@@ -92,6 +92,18 @@ class SniperView(
         const val ST_PLAY = 1
         const val ST_CAM = 2
         const val ST_RESULT = 3
+        /** İsabetli atıştan hemen önce ekranda bir söz yazılır. */
+        const val ST_QUOTE = 4
+
+        val QUOTES = arrayOf(
+            "Gece gökte doğar ay, yükselip batmak için.",
+            "Rüzgâr susar, nefes durur; yalnızca kalp konuşur.",
+            "Sabır, merminin en uzun yoludur.",
+            "Bir nefes, bir an, bir karar.",
+            "Karanlık ne kadar uzunsa, şafak o kadar yakındır.",
+            "Zaman durur; geriye yalnızca nişan kalır.",
+            "Sessizlik, en keskin sözdür."
+        )
 
         const val P_IDLE = 0
         const val P_WALK = 1
@@ -510,6 +522,12 @@ class SniperView(
         addCircle(SCX, SCY, SCOPE_R, Path.Direction.CW)
     }
     private val triPath = Path()
+    private val quotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(245, 232, 205); textSize = 54f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+        setShadowLayer(16f, 0f, 0f, Color.argb(200, 255, 170, 80))  // sıcak parıltı
+    }
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(220, 180, 110); strokeWidth = 2f }
     // Birinci şahıs tüfek ve eller: 3B olarak önceden hesaplanmış, saydam arka planlı resim
     private val rifleBmp: Bitmap = BitmapFactory.decodeResource(
         context.resources, R.drawable.rifle_fp,
@@ -704,9 +722,6 @@ class SniperView(
         shotsFired++
         boltReady = false
         needBolt = true
-        sounds.sniperShot()
-        recoil = 1f
-
         val ax = effAimX()
         val ay = effAimY()
         val d = depthAt(ax, ay) ?: 1500f
@@ -716,9 +731,12 @@ class SniperView(
 
         if (p != null && (h == HIT_BODY || h == HIT_HEAD)) {
             if (p.isTarget) {
-                startBulletCam(ax, ay, ix, iy, h == HIT_HEAD)
+                // Vuracağı anlaşıldı: önce söz, sonra tüfek sesi ve mermi kamerası
+                startQuote(ax, ay, ix, iy, h == HIT_HEAD)
                 return
             }
+            sounds.sniperShot()
+            recoil = 1f
             p.kill()
             sounds.impact()
             alertAll(ix)
@@ -726,6 +744,8 @@ class SniperView(
             failT = 1.5f
             return
         }
+        sounds.sniperShot()
+        recoil = 1f
         if (!isSky(ix, iy)) {
             val s = ppm(iy)
             puffs.add(Puff(ix, iy, 0.3f * s, 1.2f * s, Color.rgb(170, 160, 145)))
@@ -751,6 +771,75 @@ class SniperView(
         boltT = 0.6f
         boltClosed = false
         sounds.rackBack()
+    }
+
+    private var quoteT = 0f
+    private var quoteText = ""
+    private var quoteDur = 3f
+    private var quoteLines = listOf<String>()
+    private var lastQuote = -1
+
+    private fun startQuote(ax: Float, ay: Float, ix: Float, iy: Float, head: Boolean) {
+        state = ST_QUOTE
+        quoteT = 0f
+        camFromX = ax
+        camFromY = ay
+        camToX = ix
+        camToY = iy
+        camHead = head
+        dragId = -1
+        holdingBreath = false
+        var i = Random.nextInt(QUOTES.size)
+        if (i == lastQuote) i = (i + 1) % QUOTES.size
+        lastQuote = i
+        quoteText = QUOTES[i]
+        quoteLines = wrapQuote(quoteText)
+        // açılış + harf harf yazma + okuma süresi + kapanış
+        quoteDur = 0.6f + quoteText.length / 22f + 1.4f + 0.5f
+    }
+
+    private fun wrapQuote(t: String): List<String> {
+        if (quoteText.length <= 30) return listOf(t)
+        val mid = t.length / 2
+        var best = -1
+        for (k in t.indices) if (t[k] == ' ' && (best < 0 || abs(k - mid) < abs(best - mid))) best = k
+        return if (best < 0) listOf(t) else listOf(t.substring(0, best), t.substring(best + 1))
+    }
+
+    private fun drawQuote(c: Canvas) {
+        val t = quoteT
+        val fadeIn = (t / 0.6f).coerceIn(0f, 1f)
+        val fadeOut = ((quoteDur - t) / 0.5f).coerceIn(0f, 1f)
+        val a = min(fadeIn, fadeOut)
+        // Ekran kararır, kenarlar daha da koyu
+        fill.color = Color.argb((175 * a).toInt(), 0, 0, 0)
+        c.drawRect(0f, 0f, VW, VH, fill)
+        // Harf harf yazılır
+        val shown = (((t - 0.6f) * 22f).toInt()).coerceIn(0, quoteText.length)
+        var used = 0
+        val lineH = 74f
+        val y0 = VH / 2f - (quoteLines.size - 1) * lineH / 2f + 18f
+        for ((li, line) in quoteLines.withIndex()) {
+            val n = (shown - used).coerceIn(0, line.length)
+            used += line.length + 1
+            if (n <= 0) continue
+            val part = line.substring(0, n)
+            // Satırı ortalamak için tam satır genişliğini kullan, harfler soldan dolsun
+            val full = quotePaint.measureText(line)
+            val x = VW / 2f - full / 2f
+            quotePaint.alpha = (255 * a).toInt()
+            c.drawText(part, x, y0 + li * lineH, quotePaint)
+        }
+        // İnce süs çizgileri
+        val lw = 220f * min(1f, t / 1.2f)
+        linePaint.alpha = (170 * a).toInt()
+        val top = y0 - 70f
+        val bot = y0 + (quoteLines.size - 1) * lineH + 38f
+        c.drawLine(VW / 2f - lw, top, VW / 2f + lw, top, linePaint)
+        c.drawLine(VW / 2f - lw, bot, VW / 2f + lw, bot, linePaint)
+        hintText.alpha = (150 * a).toInt()
+        c.drawText("geçmek için dokun", VW / 2f, VH - 40f, hintText)
+        hintText.alpha = 220
     }
 
     private fun startBulletCam(ax: Float, ay: Float, ix: Float, iy: Float, head: Boolean) {
@@ -799,6 +888,16 @@ class SniperView(
 
     private fun update(dtReal: Float) {
         var dt = dtReal
+        if (state == ST_QUOTE) {
+            // Dünya donar; söz bitince tetik çekilir
+            quoteT += dtReal
+            if (quoteT >= quoteDur) {
+                sounds.sniperShot()
+                recoil = 1f
+                startBulletCam(camFromX, camFromY, camToX, camToY, camHead)
+            }
+            return
+        }
         if (state == ST_CAM) {
             camT += dtReal
             dt = if (!camImpactDone) dtReal * 0.03f else dtReal * 0.35f
@@ -917,6 +1016,7 @@ class SniperView(
                     sounds.click(0.5f)
                 } else if (menuBtn.contains(x, y)) onMenu()
             }
+            ST_QUOTE -> quoteT = max(quoteT, quoteDur - 0.5f)
             ST_RESULT -> {
                 if (resultMain.contains(x, y)) {
                     buildMission()
@@ -984,9 +1084,10 @@ class SniperView(
 
         when {
             state == ST_CAM -> drawBulletCam(canvas)
-            state == ST_PLAY && scoped -> drawScope(canvas)
+            state == ST_QUOTE || (state == ST_PLAY && scoped) -> drawScope(canvas)
             else -> drawWide(canvas)
         }
+        if (state == ST_QUOTE) drawQuote(canvas)
         when (state) {
             ST_BRIEF -> drawBrief(canvas)
             ST_RESULT -> drawResult(canvas)
