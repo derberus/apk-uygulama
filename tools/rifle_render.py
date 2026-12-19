@@ -18,13 +18,13 @@ def nrm(v):
     return v / np.linalg.norm(v)
 
 
-NEAR = np.array([0.19, -0.15, 0.40])
-FAR = np.array([0.06, -0.075, 1.50])
+NEAR = np.array([0.155, -0.14, 0.40])
+FAR = np.array([0.045, -0.07, 1.50])
 FW = nrm(FAR - NEAR)
 RT = nrm(np.cross([0, 1, 0], FW))
 UP = np.cross(FW, RT)
 # Tüfeği hafifçe sola yatır (doğal tutuş)
-cant = np.radians(-4)
+cant = np.radians(3)  # dürbün tam üstte görünsün diye çok hafif sağa
 RT, UP = RT * np.cos(cant) + UP * np.sin(cant), -RT * np.sin(cant) + UP * np.cos(cant)
 
 
@@ -151,7 +151,10 @@ def scene(p, want_mat=False):
     U(poly, M_POLY)
     # Gövde (kilit) ve namlu
     recv = cyl_a(a, r, h, 0.0, 0.33, 0, -0.008, 0.021, rnd=0.002)
-    recv = np.minimum(recv, rbox(a, r, h, (0.17, 0, 0.012), (0.16, 0.012, 0.006), 0.002))  # ray
+    rail = rbox(a, r, h, (0.17, 0, 0.014), (0.16, 0.011, 0.005), 0.0015)
+    slot_a = np.mod(a - 0.012, 0.01) - 0.005
+    rail = np.maximum(rail, -rbox(slot_a, r, h, (0, 0, 0.019), (0.0022, 0.03, 0.0032), 0.0))  # ray dişleri
+    recv = np.minimum(recv, rail)
     U(recv, M_STEEL)
     barrel = cyl_a(a, r, h, 0.33, 1.06, 0, -0.008, 0.012, 0.0095)
     U(barrel, M_STEEL)
@@ -166,12 +169,12 @@ def scene(p, want_mat=False):
     U(capsule(a, r, h, (0.05, 0.02, -0.004), (0.035, 0.075, -0.03), 0.0055), M_STEEL)
     U(ellip(a, r, h, (0.033, 0.08, -0.033), (0.013, 0.013, 0.013)), M_BRIGHT)
     # Dürbün
-    sc_h = 0.072
+    sc_h = 0.047
     tube = cyl_a(a, r, h, -0.02, 0.40, 0, sc_h, 0.0155)
     eye = cyl_a(a, r, h, -0.11, -0.02, 0, sc_h, 0.021, 0.0165, rnd=0.002)
     eye = np.minimum(eye, cyl_a(a, r, h, -0.035, -0.015, 0, sc_h, 0.0175, rnd=0.002))  # ayar halkası
     obj = cyl_a(a, r, h, 0.36, 0.49, 0, sc_h, 0.0165, 0.026, rnd=0.002)
-    turret_top = cyl_h(a, r, h, 0.19, 0, sc_h, sc_h + 0.032, 0.0125, rnd=0.0015)
+    turret_top = cyl_h(a, r, h, 0.19, 0, sc_h, sc_h + 0.027, 0.0115, rnd=0.0015)
     turret_side = cyl_r(a, r, h, 0.19, sc_h, -0.0, -0.032, 0.012, rnd=0.0015)
     scope = np.minimum(np.minimum(tube, eye), np.minimum(obj, np.minimum(turret_top, turret_side)))
     # Göz merceğinin camı içeride: oyuk
@@ -180,7 +183,7 @@ def scene(p, want_mat=False):
     U(cyl_a(a, r, h, -0.1065, -0.104, 0, sc_h, 0.0178), M_GLASS)
     for ra in (0.08, 0.28):
         ring = cyl_a(a, r, h, ra, ra + 0.024, 0, sc_h, 0.0185, rnd=0.002)
-        base = rbox(a, r, h, (ra + 0.012, 0, 0.03), (0.012, 0.011, 0.022), 0.002)
+        base = rbox(a, r, h, (ra + 0.012, 0, 0.024), (0.011, 0.009, 0.007), 0.002)
         U(np.minimum(ring, base), M_STEEL)
 
     # ---- Sol el (ön kabzayı alttan kavrar) ----

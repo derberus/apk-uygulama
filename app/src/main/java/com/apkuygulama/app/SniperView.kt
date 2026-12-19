@@ -64,6 +64,8 @@ class SniperView(
         const val VIEW_W = VW / WS
         const val VIEW_H = VH / WS
         const val MAX_AMMO = 5
+        /** Dürbünün sıfırlandığı mesafe (metre). */
+        const val ZERO = 300f
         const val CAM_FLIGHT = 2.4f
 
         // 3B hazırlanmış insan resimleri (tools/people_render.py): katman başına bir şerit
@@ -396,7 +398,7 @@ class SniperView(
 
     private var holdingBreath = false
     private var stamina = 1f
-    private var swayAmp = 2f
+    private var swayAmp = 1.1f
     private var swayTime = 0f
     private var recoil = 0f
 
@@ -611,7 +613,7 @@ class SniperView(
         briefLines.add("Mermi: $MAX_AMMO.  Sivil vurursan görev biter.")
         briefLines.add(
             if (assist) "İpucu: Dürbündeki kırmızı nokta merminin gideceği yeri gösterir."
-            else "İpucu: Mermi düşer ve rüzgârla kayar; nişangâhı ona göre kaydır."
+            else "İpucu: Dürbün 300 m için ayarlı. Uzakta mermi düşer, rüzgâr kaydırır."
         )
     }
 
@@ -669,9 +671,19 @@ class SniperView(
         return distAt(py)
     }
 
-    private fun dropPx(d: Float): Float {
+    /** Mermi düşüşü (metre). */
+    private fun dropM(d: Float): Float {
         val t = d / BULLET_V
-        return 0.5f * 9.81f * t * t * K / d
+        return 0.5f * 9.81f * t * t
+    }
+
+    /**
+     * Nişangâha göre düşüş (piksel). Dürbün ZERO metreye sıfırlanmıştır: o mesafede mermi tam
+     * artı işaretine gider; daha uzakta aşağıya, daha yakında biraz yukarıya düşer.
+     */
+    private fun dropPx(d: Float): Float {
+        val m = dropM(d) - dropM(ZERO) * (d / ZERO)
+        return m * K / d
     }
 
     private fun driftPx(d: Float): Float {
@@ -809,9 +821,9 @@ class SniperView(
         if (holdingBreath) stamina = max(0f, stamina - dtReal / 4f)
         else stamina = min(1f, stamina + dtReal / 6f)
         val targetAmp = when {
-            holdingBreath && stamina > 0.01f -> 0.25f
-            holdingBreath -> 3.2f
-            else -> 2f
+            holdingBreath && stamina > 0.01f -> 0.15f
+            holdingBreath -> 2.2f
+            else -> 1.1f
         }
         swayAmp += (targetAmp - swayAmp) * min(1f, dtReal * 4f)
         recoil *= exp(-dtReal * 6f)
@@ -1032,8 +1044,8 @@ class SniperView(
         c.drawLine(0f, 835f, VW, 805f, ledgeEdge)
         if (state == ST_PLAY || state == ST_BRIEF) {
             // Resim 1,5 kat çözünürlükte; nefes alırken çok hafif oynar
-            val bx = 616.7f + sin(swayTime * 0.9f) * 3f
-            val by = 468f + sin(swayTime * 1.4f + 1f) * 2.5f + 4f
+            val bx = 600f + sin(swayTime * 0.9f) * 3f
+            val by = 484.7f + sin(swayTime * 1.4f + 1f) * 2.5f + 4f
             rifleDst.set(bx, by, bx + rifleBmp.width / 1.5f, by + rifleBmp.height / 1.5f)
             c.drawBitmap(rifleBmp, null, rifleDst, photoPaint)
         }
