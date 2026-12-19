@@ -12,3 +12,7 @@ Silah sesi, tetik "tık" sesi ve şarjörün yere düşme sesi kodla üretilir (
 ## Görseller
 
 - Keskin nişancı modundaki şehir fotoğrafı: "Old house facades and roads in town", Pexels, https://www.pexels.com/photo/old-house-facades-and-roads-in-town-4601613/ (Pexels lisansı, ücretsiz kullanım).
+
+## Söz seslendirmeleri
+
+- `res/raw/soz_*.ogg`: Windows'un Türkçe sesi "Microsoft Tolga" ile seslendirildi (`tools/make_quotes.ps1`), ardından yankı ve ton eklendi (`tools/fx_quotes.py`).

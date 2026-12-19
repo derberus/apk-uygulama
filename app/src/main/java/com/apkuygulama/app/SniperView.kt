@@ -16,8 +16,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
+import android.media.MediaPlayer
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
@@ -97,15 +96,6 @@ class SniperView(
         /** İsabetli atıştan hemen önce ekranda bir söz yazılır. */
         const val ST_QUOTE = 4
 
-        val QUOTES = arrayOf(
-            "Gece gökte doğar ay, yükselip batmak için.",
-            "Rüzgâr susar, nefes durur; yalnızca kalp konuşur.",
-            "Sabır, merminin en uzun yoludur.",
-            "Bir nefes, bir an, bir karar.",
-            "Karanlık ne kadar uzunsa, şafak o kadar yakındır.",
-            "Zaman durur; geriye yalnızca nişan kalır.",
-            "Sessizlik, en keskin sözdür."
-        )
 
         const val P_IDLE = 0
         const val P_WALK = 1
@@ -524,12 +514,6 @@ class SniperView(
         addCircle(SCX, SCY, SCOPE_R, Path.Direction.CW)
     }
     private val triPath = Path()
-    private val quotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(245, 232, 205); textSize = 54f
-        typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
-        setShadowLayer(16f, 0f, 0f, Color.argb(200, 255, 170, 80))  // sıcak parıltı
-    }
-    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(220, 180, 110); strokeWidth = 2f }
     // Birinci şahıs tüfek ve eller: 3B olarak önceden hesaplanmış, saydam arka planlı resim
     private val rifleBmp: Bitmap = BitmapFactory.decodeResource(
         context.resources, R.drawable.rifle_fp,
@@ -776,51 +760,22 @@ class SniperView(
     }
 
     private var quoteT = 0f
-    private var quoteText = ""
-    private var quoteDur = 3f
-    private var quoteLines = listOf<String>()
-    private var lastQuote = -1
-
-    // Sözü sesli okumak için telefonun kendi Türkçe seslendirmesi
-    @Volatile private var ttsReady = false
-    @Volatile private var speechDone = true
-    private var speaking = false
-    private var typeRate = 22f
     private var quoteAll = 0f
-    private var tts: TextToSpeech? = null
+    private var quoteDoneAt = -1f
+    @Volatile private var speechDone = true
+    private var lastQuote = -1
+    private var player: MediaPlayer? = null
 
-    init {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            val t = tts
-            if (status == TextToSpeech.SUCCESS && t != null) {
-                val r = t.setLanguage(java.util.Locale("tr", "TR"))
-                if (r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED) {
-                    t.setPitch(0.78f)       // kalın, ağır bir ses
-                    t.setSpeechRate(0.82f)  // yavaş ve etkileyici
-                    t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {}
-                        override fun onDone(utteranceId: String?) { speechDone = true }
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) { speechDone = true }
-                    })
-                    ttsReady = true
-                }
-            }
-        }
-    }
-
-    override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
-        tts?.stop()
-        tts?.shutdown()
-        tts = null
-        ttsReady = false
-    }
+    /** Sözlerin ses kayıtları (Microsoft Tolga sesiyle hazırlandı: tools/make_quotes.ps1, tools/fx_quotes.py). */
+    private val quoteSounds = intArrayOf(
+        R.raw.soz_0, R.raw.soz_1, R.raw.soz_2, R.raw.soz_3, R.raw.soz_4, R.raw.soz_5, R.raw.soz_6
+    )
 
     private fun startQuote(ax: Float, ay: Float, ix: Float, iy: Float, head: Boolean) {
         state = ST_QUOTE
         quoteT = 0f
         quoteAll = 0f
+        quoteDoneAt = -1f
         camFromX = ax
         camFromY = ay
         camToX = ix
@@ -828,68 +783,48 @@ class SniperView(
         camHead = head
         dragId = -1
         holdingBreath = false
-        var i = Random.nextInt(QUOTES.size)
-        if (i == lastQuote) i = (i + 1) % QUOTES.size
+        var i = Random.nextInt(quoteSounds.size)
+        if (i == lastQuote) i = (i + 1) % quoteSounds.size
         lastQuote = i
-        quoteText = QUOTES[i]
-        quoteLines = wrapQuote(quoteText)
-        val t = tts
-        speaking = ttsReady && t != null
-        if (speaking && t != null) {
-            speechDone = false
-            val params = android.os.Bundle()
-            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
-            t.speak(quoteText, TextToSpeech.QUEUE_FLUSH, params, "soz")
-            typeRate = 13f  // yazı, okunan sesle aynı hızda ilerler
+        stopQuoteSound()
+        speechDone = false
+        val mp = MediaPlayer.create(context, quoteSounds[i])
+        if (mp == null) {
+            speechDone = true
         } else {
-            typeRate = 22f
+            player = mp
+            mp.setOnCompletionListener { speechDone = true }
+            // Ekran karardıktan hemen sonra başlasın
+            postDelayed({ if (player === mp) mp.start() }, 350)
         }
-        // açılış + harf harf yazma + okuma süresi + kapanış
-        quoteDur = 0.6f + quoteText.length / typeRate + (if (speaking) 0.9f else 1.4f) + 0.5f
     }
 
-    private fun wrapQuote(t: String): List<String> {
-        if (quoteText.length <= 30) return listOf(t)
-        val mid = t.length / 2
-        var best = -1
-        for (k in t.indices) if (t[k] == ' ' && (best < 0 || abs(k - mid) < abs(best - mid))) best = k
-        return if (best < 0) listOf(t) else listOf(t.substring(0, best), t.substring(best + 1))
+    private fun stopQuoteSound() {
+        val mp = player ?: return
+        player = null
+        try {
+            mp.stop()
+        } catch (_: IllegalStateException) {
+        }
+        mp.release()
     }
 
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        stopQuoteSound()
+    }
+
+    /** Söz okunurken: yazı yok; ekran kararır, kenarlar nefes alır gibi koyulaşıp açılır. */
     private fun drawQuote(c: Canvas) {
-        val t = quoteT
-        val fadeIn = (t / 0.6f).coerceIn(0f, 1f)
-        val fadeOut = ((quoteDur - t) / 0.5f).coerceIn(0f, 1f)
+        val fadeIn = (quoteT / 0.35f).coerceIn(0f, 1f)
+        val fadeOut = if (quoteDoneAt < 0f) 1f else (1f - (quoteT - quoteDoneAt) / 0.35f).coerceIn(0f, 1f)
         val a = min(fadeIn, fadeOut)
-        // Ekran kararır, kenarlar daha da koyu
-        fill.color = Color.argb((175 * a).toInt(), 0, 0, 0)
+        fill.color = Color.argb((150 * a).toInt(), 0, 0, 0)
         c.drawRect(0f, 0f, VW, VH, fill)
-        // Harf harf yazılır
-        val shown = (((t - 0.6f) * typeRate).toInt()).coerceIn(0, quoteText.length)
-        var used = 0
-        val lineH = 74f
-        val y0 = VH / 2f - (quoteLines.size - 1) * lineH / 2f + 18f
-        for ((li, line) in quoteLines.withIndex()) {
-            val n = (shown - used).coerceIn(0, line.length)
-            used += line.length + 1
-            if (n <= 0) continue
-            val part = line.substring(0, n)
-            // Satırı ortalamak için tam satır genişliğini kullan, harfler soldan dolsun
-            val full = quotePaint.measureText(line)
-            val x = VW / 2f - full / 2f
-            quotePaint.alpha = (255 * a).toInt()
-            c.drawText(part, x, y0 + li * lineH, quotePaint)
-        }
-        // İnce süs çizgileri
-        val lw = 220f * min(1f, t / 1.2f)
-        linePaint.alpha = (170 * a).toInt()
-        val top = y0 - 70f
-        val bot = y0 + (quoteLines.size - 1) * lineH + 38f
-        c.drawLine(VW / 2f - lw, top, VW / 2f + lw, top, linePaint)
-        c.drawLine(VW / 2f - lw, bot, VW / 2f + lw, bot, linePaint)
-        hintText.alpha = (150 * a).toInt()
-        c.drawText("geçmek için dokun", VW / 2f, VH - 40f, hintText)
-        hintText.alpha = 220
+        val pulse = 0.5f + 0.5f * sin(quoteT * 2.2f)
+        vignette.alpha = (255 * a * (0.7f + 0.3f * pulse)).toInt()
+        c.drawRect(0f, 0f, VW, VH, vignette)
+        vignette.alpha = 255
     }
 
     private fun startBulletCam(ax: Float, ay: Float, ix: Float, iy: Float, head: Boolean) {
@@ -942,10 +877,10 @@ class SniperView(
             // Dünya donar; söz bitince tetik çekilir
             quoteT += dtReal
             quoteAll += dtReal
-            // Ses okunurken kapanmayı beklet (en çok 10 saniye)
-            if (speaking && !speechDone && quoteT >= quoteDur - 0.5f && quoteAll < 10f) quoteT = quoteDur - 0.5f
-            if (quoteT >= quoteDur) {
-                speaking = false
+            // Ses bitince (ya da en geç 10 saniyede) kısa bir sessizlik, sonra tetik
+            if (quoteDoneAt < 0f && (speechDone || quoteAll > 10f)) quoteDoneAt = quoteT
+            if (quoteDoneAt >= 0f && quoteT >= quoteDoneAt + 0.35f) {
+                stopQuoteSound()
                 sounds.sniperShot()
                 recoil = 1f
                 startBulletCam(camFromX, camFromY, camToX, camToY, camHead)
@@ -1071,9 +1006,8 @@ class SniperView(
                 } else if (menuBtn.contains(x, y)) onMenu()
             }
             ST_QUOTE -> {
-                tts?.stop()
+                stopQuoteSound()
                 speechDone = true
-                quoteT = max(quoteT, quoteDur - 0.5f)
             }
             ST_RESULT -> {
                 if (resultMain.contains(x, y)) {
