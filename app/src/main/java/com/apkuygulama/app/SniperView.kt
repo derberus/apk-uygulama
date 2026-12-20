@@ -920,7 +920,8 @@ class SniperView(
 
     /** Sözlerin ses kayıtları (Microsoft Tolga sesiyle hazırlandı: tools/make_quotes.ps1, tools/fx_quotes.py). */
     private val quoteSounds = intArrayOf(
-        R.raw.soz_0, R.raw.soz_1, R.raw.soz_2, R.raw.soz_3, R.raw.soz_4, R.raw.soz_5, R.raw.soz_6
+        R.raw.soz_0, R.raw.soz_1, R.raw.soz_2, R.raw.soz_3, R.raw.soz_4, R.raw.soz_5, R.raw.soz_6,
+        R.raw.soz_7, R.raw.soz_8, R.raw.soz_9, R.raw.soz_10, R.raw.soz_11, R.raw.soz_12, R.raw.soz_13
     )
 
     private fun startQuote(ax: Float, ay: Float, ix: Float, iy: Float, head: Boolean) {

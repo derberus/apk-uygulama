@@ -20,7 +20,14 @@ $quotes = @(
     'Bir nefes. <break time="350ms"/> Bir an. <break time="350ms"/> Bir karar.',
     'Karanlık ne kadar uzunsa, <break time="350ms"/> şafak o kadar yakındır.',
     'Zaman durur; <break time="400ms"/> geriye yalnızca nişan kalır.',
-    'Sessizlik, <break time="350ms"/> en keskin sözdür.'
+    'Sessizlik, <break time="350ms"/> en keskin sözdür.',
+    'Şair neden gam çeker, <break time="350ms"/> şiir yaratmak için.',
+    'Açılır tatlı güller, <break time="350ms"/> arılar tatmak için.',
+    'Göğse çiçek takılır, <break time="350ms"/> solunca atmak için.',
+    'Gerilir zorlu bir yay, <break time="350ms"/> oku fırlatmak için.',
+    'Kahramanlar can verir, <break time="350ms"/> yurdu yaşatmak için.',
+    'Dağda niçin bağırılır, <break time="350ms"/> feleğe çatmak için.',
+    'İnsan büyür beşikte, <break time="350ms"/> mezarda yatmak için.'
 )
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 for ($i = 0; $i -lt $quotes.Count; $i++) {
