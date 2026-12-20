@@ -18,14 +18,15 @@ f32 = np.float32
 OUT = sys.argv[1]
 PREVIEW = len(sys.argv) > 2
 
-PPM = 120.0                  # resimde dikey 1 metre kaç piksel
+PPM = 100.0                  # resimde dikey 1 metre kaç piksel
 EL = np.radians(38)          # kameranın yukarıdan bakış açısı
 YAW = np.radians(32)         # yüzün biraz görünmesi için yandan dönme
 K = PPM / np.cos(EL)
-FW, FH = 128, 240            # ayakta duran kare boyutu
-AX, AY = 64, 226             # ayak noktasının karedeki yeri
-LW, LH = 320, 160            # yerde yatan kare boyutu
-LAX, LAY = 160, 92
+FW, FH = 108, 200            # ayakta duran kare boyutu
+AX, AY = 54, 188             # ayak noktasının karedeki yeri
+LW, LH = 268, 134            # yerde yatan kare boyutu
+LAX, LAY = 134, 77
+NCOL = 20                    # atlasta bir satırdaki kare sayısı
 SS = 1 if PREVIEW else 3     # kenar yumuşatma için alt örnekleme
 
 
@@ -73,8 +74,9 @@ def rot(v, axis, ang):
     return v * np.cos(ang) + np.cross(axis, v) * np.sin(ang) + axis * (axis @ v) * (1 - np.cos(ang))
 
 
-M_SKIN, M_TOP, M_PANTS, M_SHOES, M_HAIR, M_HAT = 1, 2, 3, 4, 5, 6
-LAYERS = {M_SKIN: "skin", M_TOP: "top", M_PANTS: "pants", M_SHOES: "shoes", M_HAIR: "hair", M_HAT: "hat"}
+M_SKIN, M_TOP, M_PANTS, M_SHOES, M_HAIR, M_HAT, M_HAIR2 = 1, 2, 3, 4, 5, 6, 7
+LAYERS = {M_SKIN: "skin", M_TOP: "top", M_PANTS: "pants", M_SHOES: "shoes", M_HAIR: "hair", M_HAT: "hat",
+          M_HAIR2: "hair2"}
 
 
 def limb_dir(theta):
@@ -82,70 +84,145 @@ def limb_dir(theta):
     return -UPW * np.cos(theta) + FWD * np.sin(theta)
 
 
-def pose(kind, ph):
-    """Eklem noktalarını hesaplar. kind: idle / walk / run."""
-    d = np.radians
-    if kind == "idle":
-        at, ak, aa, ae, lean = 0.0, 0.0, 0.0, d(12), 0.0
-        ph = 0.0
-    elif kind == "walk":
-        at, ak, aa, ae, lean = d(24), d(40), d(22), d(14), d(3)
+def pg(u, c, w):
+    """Periyodik çan eğrisi (yürüme döngüsü 0..1)."""
+    du = ((u - c + 0.5) % 1.0) - 0.5
+    return np.exp(-(du / w) ** 2)
+
+
+def gait(kind, u):
+    """Bir bacağın döngüdeki açıları (derece): kalça, diz, ayak ucu (yukarı +)."""
+    if kind == "walk":
+        hip = 8 + 19 * np.cos(2 * np.pi * (u - 0.02))
+        knee = 4 + 14 * pg(u, 0.13, 0.08) + 50 * pg(u, 0.72, 0.12)
+        toe = 14 * pg(u, 0.0, 0.06) - 30 * pg(u, 0.57, 0.07) - 12 * pg(u, 0.7, 0.07)
+    elif kind == "run":
+        hip = 12 + 38 * np.cos(2 * np.pi * (u - 0.05))
+        knee = 10 + 28 * pg(u, 0.15, 0.09) + 105 * pg(u, 0.68, 0.13)
+        toe = 8 * pg(u, 0.0, 0.06) - 38 * pg(u, 0.42, 0.08) - 15 * pg(u, 0.62, 0.08)
     else:
-        at, ak, aa, ae, lean = d(40), d(85), d(40), d(85), d(13)
+        hip, knee, toe = 0.0, 3.0, 0.0
+    return np.radians(hip), np.radians(knee), np.radians(toe)
+
+
+def pose(kind, u=0.0, idle_k=0, fall=0.0):
+    """
+    Eklem noktaları. kind: walk / run / idle / phone / fall.
+    u: yürüme döngüsü (0..1), idle_k: duruş karesi, fall: yere yığılma (0..1).
+    """
+    d = np.radians
     J = {}
-    pelvis = np.array([0, 0.95, 0.0])
+    lean = {"walk": d(3), "run": d(12)}.get(kind, 0.0)
+    pyaw = 0.0          # kalçanın dönmesi
+    head_yaw, head_pitch, breathe, shift = 0.0, 0.0, 0.0, 0.0
+    if kind == "walk":
+        pyaw = d(5) * np.cos(2 * np.pi * u)
+        head_pitch = d(4)
+    if kind == "run":
+        pyaw = d(9) * np.cos(2 * np.pi * u)
+    if kind == "idle":
+        head_yaw = d([0, 22, 38, 20, 0, -20][idle_k])
+        breathe = [0, 0.5, 1, 0.5, 0, 0.3][idle_k]
+        shift = [0.0, 0.01, 0.018, 0.012, 0.0, -0.008][idle_k]
+    if kind == "phone":
+        head_pitch = d(26)
+        shift = 0.012
+    pelvis = np.array([0, 0.95, 0.0]) + LAT * shift
     legs = []
     for s in (1, -1):
-        phs = ph + (0 if s == 1 else np.pi)
-        th = at * np.sin(phs) + (d(4) if kind == "run" else 0)
-        kn = ak * max(0.0, np.sin(phs + 1.1)) + d(4)
-        if kind == "idle":
-            th = d(2) * s
-            kn = d(3)
-        hip = pelvis + LAT * 0.09 * s
+        us = (u + (0 if s == 1 else 0.5)) % 1.0
+        th, kn, toe = gait(kind, us)
+        if kind in ("idle", "phone"):
+            th = d(2.5) * s - shift * 2
+            kn = d(3) + (d(4) if s == -1 and shift > 0 else 0)
+            toe = 0.0
+        if kind == "fall":
+            # dizler bükülür, öne doğru çöker
+            th = d(8 + 62 * fall) * (1.0 if s == 1 else 0.85)
+            kn = d(4 + 120 * fall) * (1.0 if s == 1 else 0.9)
+            toe = d(-40 * fall)
+        hip = pelvis + rot(LAT * 0.09 * s, UPW, pyaw)
         knee = hip + limb_dir(th) * 0.45
-        ankle = knee + limb_dir(th - kn) * 0.44
-        legs.append((s, hip, knee, ankle, th - kn))
-    lowest = min(l[3][1] for l in legs)
-    lift = 0.085 - lowest
+        shank = th - kn
+        ankle = knee + limb_dir(shank) * 0.44
+        fdir = rot(FWD, LAT, toe)
+        fup = np.cross(LAT, fdir)  # ayağın üst yönü
+        heel = ankle - fdir * 0.05 - fup * 0.075
+        tip = ankle + fdir * 0.17 - fup * 0.06
+        legs.append([s, hip, knee, ankle, fdir, min(heel[1], tip[1])])
+    if kind == "fall":
+        knees_y = min(l[2][1] for l in legs) - 0.06
+        lowest = min(min(l[5] for l in legs), knees_y)
+    else:
+        lowest = min(l[5] for l in legs)
+    lift = -lowest
     if kind == "run":
-        lift += 0.03 * abs(np.sin(ph))
-    J["legs"] = [(s, h + UPW * lift, k + UPW * lift, a + UPW * lift, ang) for s, h, k, a, ang in legs]
+        lift += 0.035 * abs(np.sin(2 * np.pi * u))
+    J["legs"] = [(s, h + UPW * lift, k + UPW * lift, a + UPW * lift, fd) for s, h, k, a, fd, _ in legs]
     pelvis = pelvis + UPW * lift
     J["pelvis"] = pelvis
+    if kind == "fall":
+        lean = d(-25 * fall)   # gövde geriye düşer
+    syaw = -pyaw * 1.0     # omuzlar kalçanın tersine döner
 
     def up_body(v):
-        # gövde öne eğilir: kalça etrafında döndür
-        return pelvis + rot(v - pelvis, LAT, -lean)
+        q = rot(v - pelvis, UPW, syaw)
+        return pelvis + rot(q, LAT, lean)
 
     J["up"] = up_body
     arms = []
     for s in (1, -1):
-        phs = ph + (0 if s == 1 else np.pi)
-        th = -aa * np.sin(phs)
-        sh = np.array([0, 1.43 + lift, 0]) + LAT * 0.19 * s
-        if kind == "idle":
-            th = d(-3)
-        el = sh + limb_dir(th) * 0.29 + LAT * 0.02 * s
-        eb = ae + (d(25) * max(0.0, np.sin(phs)) if kind == "walk" else 0)
+        us = (u + (0 if s == 1 else 0.5)) % 1.0
+        c = np.cos(2 * np.pi * us)
+        if kind == "walk":
+            th = -d(17) * c + d(2)
+            eb = d(12) + d(18) * max(0.0, -c)
+        elif kind == "run":
+            th = -d(42) * c
+            eb = d(88) + d(10) * max(0.0, -c)
+        elif kind == "fall":
+            th = d(-10 + 50 * fall)
+            eb = d(20 + 30 * fall)
+        else:
+            th = d(-2)
+            eb = d(10)
+        sh = np.array([0, 1.43, 0]) + LAT * (0.195 + 0.004 * breathe) * s + UPW * (0.006 * breathe) + LAT * shift
+        el = sh + limb_dir(th) * 0.29 + LAT * 0.025 * s
         wr = el + limb_dir(th + eb) * 0.26
-        arms.append((s, up_body(sh), up_body(el), up_body(wr)))
+        if kind == "phone" and s == 1:
+            # yakın el telefonu göğüs önünde tutar
+            el = sh - UPW * 0.27 + FWD * 0.06 + LAT * 0.01
+            wr = el + FWD * 0.2 + UPW * 0.12 - LAT * 0.09
+        if kind == "phone" and s == -1:
+            el = sh - UPW * 0.27 + FWD * 0.05
+            wr = el + FWD * 0.19 + UPW * 0.1 + LAT * 0.08
+        arms.append((s, up_body(sh + UPW * lift), up_body(el + UPW * lift), up_body(wr + UPW * lift)))
     J["arms"] = arms
-    J["head"] = up_body(np.array([0, 1.66 + lift, 0]))
-    J["neck0"] = up_body(np.array([0, 1.47 + lift, 0]))
-    J["neck1"] = up_body(np.array([0, 1.57 + lift, 0]))
-    J["chest"] = up_body(np.array([0, 1.3 + lift, 0]))
-    J["belly"] = up_body(np.array([0, 1.07 + lift, 0]))
+    J["head"] = up_body(np.array([0, 1.66 + lift, 0]) + LAT * shift)
+    J["neck0"] = up_body(np.array([0, 1.47 + lift, 0]) + LAT * shift)
+    J["neck1"] = up_body(np.array([0, 1.58 + lift, 0]) + LAT * shift)
+    J["chest"] = up_body(np.array([0, 1.3 + lift, 0]) + LAT * shift)
+    J["belly"] = up_body(np.array([0, 1.07 + lift, 0]) + LAT * shift * 0.5)
     J["lean"] = lean
+    J["syaw"] = syaw
+    J["breathe"] = breathe
+    # baş: gövdeyle birlikte eğilir, ayrıca kendi yönüne döner
+    hb = np.stack([FWD, UPW, LAT])
+    hb = np.stack([rot(v, LAT, head_pitch) for v in hb])
+    hb = np.stack([rot(v, UPW, head_yaw + syaw) for v in hb])
+    hb = np.stack([rot(v, LAT, lean) for v in hb])
+    J["HB"] = hb
     return J
 
 
 BASIS = np.stack([FWD, UPW, LAT])  # ellipsoit eksenleri: ileri, yukarı, yana
 
 
-def make_scene(J, hat, lying=False):
+def make_scene(J, hat, lying=False, longhair=False):
     lean = J["lean"]
-    BT = np.stack([rot(FWD, LAT, -lean), rot(UPW, LAT, -lean), LAT])
+    BT = np.stack([rot(rot(v, UPW, J["syaw"]), LAT, lean) for v in (FWD, UPW, LAT)])
+    HB = J["HB"]
+    br = J["breathe"]
 
     def scene(p, want_mat=False):
         if lying:
@@ -163,47 +240,68 @@ def make_scene(J, hat, lying=False):
                 mm = np.where(dn < dd, mid, mm).astype(np.int8)
             dd = np.minimum(dd, dn)
 
-        # Gövde (üst giysi)
-        torso = ellip(p, J["chest"], BT, np.array([0.115, 0.2, 0.19]))
-        torso = smin(torso, ellip(p, J["belly"], BT, np.array([0.105, 0.18, 0.165])), 0.05)
+        # Gövde (üst giysi): göğüs, omuzlar, bel, ceket eteği, yaka
+        ch = J["chest"]
+        torso = ellip(p, ch, BT, np.array([0.12 + 0.004 * br, 0.2, 0.185]))
+        for s in (1, -1):
+            torso = smin(torso, ellip(p, ch + BT[1] * 0.1 + BT[2] * 0.15 * s, BT, np.array([0.075, 0.06, 0.07])), 0.05)
+        torso = smin(torso, ellip(p, J["belly"], BT, np.array([0.11, 0.2, 0.165])), 0.05)
+        torso = smin(torso, capsule(p, J["neck0"] - BT[1] * 0.02, J["neck0"] + BT[1] * 0.02, 0.07), 0.02)  # yaka
         for s, sh, el, wr in J["arms"]:
-            torso = smin(torso, capsule(p, sh, el, 0.062, 0.052), 0.03)
-            torso = smin(torso, capsule(p, el, wr, 0.052, 0.042), 0.015)
+            torso = smin(torso, capsule(p, sh, el, 0.064, 0.05), 0.035)
+            torso = smin(torso, capsule(p, el, wr, 0.05, 0.043), 0.015)
+            hd = nrm(wr - el)
+            torso = smin(torso, capsule(p, wr - hd * 0.03, wr, 0.047), 0.005)  # manşet
         U(torso, M_TOP)
         # Kalça ve bacaklar (pantolon)
-        pants = ellip(p, J["pelvis"], BASIS, np.array([0.11, 0.12, 0.17]))
-        for s, hip, knee, ankle, ang in J["legs"]:
-            pants = smin(pants, capsule(p, hip, knee, 0.078, 0.058), 0.03)
-            pants = smin(pants, capsule(p, knee, ankle, 0.056, 0.045), 0.015)
+        pants = ellip(p, J["pelvis"], BT, np.array([0.115, 0.125, 0.175]))
+        for s, hip, knee, ankle, fd in J["legs"]:
+            pants = smin(pants, capsule(p, hip, knee, 0.085, 0.058), 0.035)
+            pants = smin(pants, capsule(p, knee, ankle, 0.058, 0.048), 0.015)
         U(pants, M_PANTS)
         # Ayakkabılar
-        for s, hip, knee, ankle, ang in J["legs"]:
-            fdir = rot(FWD, LAT, -max(0.0, -ang) * 0.3)
-            c = ankle + fdir * 0.06 - UPW * 0.035
-            U(ellip(p, c, np.stack([fdir, UPW, LAT]), np.array([0.135, 0.05, 0.052])), M_SHOES)
+        for s, hip, knee, ankle, fd in J["legs"]:
+            fu = np.cross(LAT, fd)
+            c = ankle + fd * 0.06 - fu * 0.045
+            sole = ellip(p, c, np.stack([fd, fu, LAT]), np.array([0.135, 0.045, 0.052]))
+            sole = smin(sole, ellip(p, ankle - fu * 0.01, np.stack([fd, fu, LAT]), np.array([0.06, 0.05, 0.05])), 0.02)
+            U(sole, M_SHOES)
         # Deri: eller, boyun, baş
-        skin = capsule(p, J["neck0"], J["neck1"], 0.052)
+        skin = capsule(p, J["neck0"], J["neck1"], 0.05)
         for s, sh, el, wr in J["arms"]:
             hd = nrm(wr - el)
-            skin = np.minimum(skin, ellip(p, wr + hd * 0.06, np.stack([hd, nrm(np.cross(hd, LAT)), LAT]),
-                                          np.array([0.075, 0.045, 0.028])))
+            side = nrm(np.cross(hd, LAT)) if abs(hd @ LAT) < 0.95 else FWD
+            hand = ellip(p, wr + hd * 0.065, np.stack([hd, side, nrm(np.cross(hd, side))]),
+                         np.array([0.078, 0.046, 0.026]))
+            hand = smin(hand, capsule(p, wr + hd * 0.02 + side * 0.03, wr + hd * 0.07 + side * 0.045, 0.012), 0.01)
+            skin = np.minimum(skin, hand)
         hc = J["head"]
-        head = ellip(p, hc, BT, np.array([0.1, 0.118, 0.086]))
-        head = smin(head, ellip(p, hc + BT[0] * 0.095 - BT[1] * 0.01, BT, np.array([0.025, 0.03, 0.018])), 0.01)  # burun
-        head = smin(head, ellip(p, hc + BT[0] * 0.04 - BT[1] * 0.085, BT, np.array([0.06, 0.04, 0.06])), 0.03)   # çene
+        head = ellip(p, hc, HB, np.array([0.1, 0.12, 0.085]))
+        head = smin(head, ellip(p, hc + HB[0] * 0.095 - HB[1] * 0.012, HB, np.array([0.026, 0.032, 0.017])), 0.01)  # burun
+        head = smin(head, ellip(p, hc + HB[0] * 0.045 - HB[1] * 0.085, HB, np.array([0.06, 0.04, 0.058])), 0.03)   # çene
+        head = smin(head, ellip(p, hc + HB[0] * 0.07 + HB[1] * 0.035, HB, np.array([0.03, 0.02, 0.07])), 0.02)    # kaş kemeri
         for s in (1, -1):
-            head = smin(head, ellip(p, hc + LAT * 0.085 * s, BT, np.array([0.022, 0.032, 0.012])), 0.008)        # kulak
+            head = smin(head, ellip(p, hc + HB[2] * 0.084 * s, HB, np.array([0.022, 0.033, 0.012])), 0.008)       # kulak
+            # göz çukuru: hafif oyuk
+            head = np.maximum(head, -ellip(p, hc + HB[0] * 0.088 + HB[1] * 0.012 + HB[2] * 0.035 * s, HB,
+                                            np.array([0.012, 0.009, 0.016])))
         skin = smin(skin, head, 0.02)
         U(skin, M_SKIN)
         # Saç
-        hq = (p - hc) @ BT.T
-        hair = ellip(p, hc + BT[1] * 0.012 - BT[0] * 0.008, BT, np.array([0.108, 0.122, 0.094]))
+        hq = (p - hc) @ HB.T
+        hair = ellip(p, hc + HB[1] * 0.014 - HB[0] * 0.01, HB, np.array([0.108, 0.123, 0.094]))
         hair = np.maximum(hair, np.minimum(0.035 - hq[:, 1], hq[:, 0] + 0.02))
         hair = np.maximum(hair, -0.03 - hq[:, 1] - 0.06 * (hq[:, 0] < 0))
-        U(hair, M_HAIR)
+        if longhair:
+            back = capsule(p, hc - HB[0] * 0.04 + HB[1] * 0.04, hc - HB[0] * 0.07 - HB[1] * 0.24, 0.095, 0.075)
+            back = np.maximum(back, hq[:, 0] - 0.01)   # yüzün önüne düşmesin
+            hair2 = smin(hair, back, 0.03)
+            U(hair2, M_HAIR2)
+        else:
+            U(hair, M_HAIR)
         if hat:
-            crown = capsule(p, hc + BT[1] * 0.085, hc + BT[1] * 0.14, 0.098, 0.09)
-            brim = ellip(p, hc + BT[1] * 0.075, BT, np.array([0.17, 0.012, 0.165]))
+            crown = capsule(p, hc + HB[1] * 0.085, hc + HB[1] * 0.14, 0.098, 0.09)
+            brim = ellip(p, hc + HB[1] * 0.075, HB, np.array([0.17, 0.012, 0.165]))
             U(smin(crown, brim, 0.01), M_HAT)
         if want_mat:
             return dd, mm
@@ -319,38 +417,54 @@ def render_frame(scene, w, h, ax, ay):
     return layers
 
 
+def frame_list():
+    fr = [("walk", i / 16, 0, 0.0) for i in range(16)]
+    fr += [("run", i / 12, 0, 0.0) for i in range(12)]
+    fr += [("idle", 0.0, k, 0.0) for k in range(6)]
+    fr += [("phone", 0.0, 0, 0.0)]
+    fr += [("fall", 0.0, 0, f) for f in (0.25, 0.5, 0.75, 1.0)]
+    return fr
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     t0 = time.time()
-    frames = [("walk", i * 2 * np.pi / 8) for i in range(8)] + [("run", i * 2 * np.pi / 6) for i in range(6)] + \
-             [("idle", 0.0)]
-    n_up = len(frames)
-    total_w = n_up * FW + LW
-    atlas = {mid: np.zeros((FH, total_w, 2), f32) for mid in LAYERS}
-    for fi, (kind, ph) in enumerate(frames + [("lying", 0.0)]):
+    frames = frame_list()
+    rows = (len(frames) + NCOL - 1) // NCOL
+    AW, AH = max(NCOL * FW, LW), rows * FH + LH
+    atlas = {mid: np.zeros((AH, AW, 2), f32) for mid in LAYERS}
+    jobs = [(i, f) for i, f in enumerate(frames)] + [(-1, ("lying", 0.0, 0, 0.0))]
+    for fi, (kind, u, ik, fall) in jobs:
         lying = kind == "lying"
-        J = pose("idle" if lying else kind, ph)
+        J = pose("idle" if lying else kind, u, ik, fall)
         if lying:
             # kollar yana açılmış
             J["arms"] = [(s, sh, sh + LAT * 0.12 * s + UPW * 0.1 - FWD * 0.05, sh + LAT * 0.2 * s + UPW * 0.32)
                          for s, sh, el, wr in J["arms"]]
-        w, h, ax, ay = (LW, LH, LAX, LAY) if lying else (FW, FH, AX, AY)
-        x0 = fi * FW
-        for hat in (False, True):
-            lay = render_frame(make_scene(J, hat, lying), w, h, ax, ay)
+            w, h, ax, ay = LW, LH, LAX, LAY
+            x0, y0 = 0, rows * FH
+        else:
+            w, h, ax, ay = FW, FH, AX, AY
+            x0, y0 = (fi % NCOL) * FW, (fi // NCOL) * FH
+        for hat, lh in ((False, False), (True, False), (False, True)):
+            lay = render_frame(make_scene(J, hat, lying, lh), w, h, ax, ay)
             for mid, (li, cov) in lay.items():
-                if hat != (mid == M_HAT):
+                want = M_HAT if hat else (M_HAIR2 if lh else None)
+                if want is None:
+                    if mid in (M_HAT, M_HAIR2):
+                        continue
+                elif mid != want:
                     continue
-                atlas[mid][:h, x0:x0 + w, 0] = li
-                atlas[mid][:h, x0:x0 + w, 1] = cov
-        print(kind, round(ph, 2), f"{time.time() - t0:.1f}s", flush=True)
+                atlas[mid][y0:y0 + h, x0:x0 + w, 0] = li
+                atlas[mid][y0:y0 + h, x0:x0 + w, 1] = cov
+        print(kind, round(u, 2), ik, fall, f"{time.time() - t0:.1f}s", flush=True)
     from PIL import Image
     for mid, name in LAYERS.items():
         a = atlas[mid]
         g = (np.clip(a[..., 0], 0, 1) * 255 + 0.5).astype(np.uint8)
         al = (np.clip(a[..., 1], 0, 1) * 255 + 0.5).astype(np.uint8)
         Image.fromarray(np.stack([g, g, g, al], -1), "RGBA").save(os.path.join(OUT, f"people_{name}.png"), optimize=True)
-    print("frames", n_up, "frame", FW, FH, "lying", LW, LH, "anchor", AX, AY, LAX, LAY, "ppm", PPM)
+    print("frames", len(frames), "atlas", AW, AH, "frame", FW, FH, "lying", LW, LH, "anchor", AX, AY, LAX, LAY)
 
 
 if __name__ == "__main__":

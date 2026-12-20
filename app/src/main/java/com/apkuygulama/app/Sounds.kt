@@ -37,6 +37,11 @@ class Sounds(context: Context) {
     private val magDropId: Int
     private val sniperId: Int
     private val impactId: Int
+    private val silencedId: Int
+    private val smgId: Int
+    private val rifleId: Int
+    private val shotgunId: Int
+    private val lmgId: Int
     // Gerçek kayıtlar (CC0): res/raw klasöründe
     private val magOutId: Int = pool.load(context, R.raw.mag_out, 1)
     private val magInId: Int = pool.load(context, R.raw.mag_in, 1)
@@ -57,6 +62,12 @@ class Sounds(context: Context) {
         magDropId = load(dir, "mag_drop.wav", synthMagDrop())
         sniperId = load(dir, "sniper.wav", synthSniper())
         impactId = load(dir, "impact.wav", synthImpact())
+        silencedId = load(dir, "silenced.wav", synthSilenced())
+        // Her silahın kendi sesi: çatlama / gövde / bas oranları ve yankı süresi farklı
+        smgId = load(dir, "smg.wav", synthShot(31, 0.9f, 320f, 16f, 7f, 45.0, 160.0, 9.0, 1.0f, 0.8f, 0.55f, 0.6f, 2.2f))
+        rifleId = load(dir, "rifle.wav", synthShot(41, 1.3f, 240f, 11f, 5f, 36.0, 140.0, 6.0, 1.0f, 1.0f, 0.8f, 1.0f, 2.6f))
+        shotgunId = load(dir, "shotgun.wav", synthShot(51, 1.8f, 140f, 7f, 3.2f, 28.0, 110.0, 3.8, 0.7f, 1.0f, 1.2f, 1.5f, 2.8f))
+        lmgId = load(dir, "lmg.wav", synthShot(61, 1.2f, 200f, 10f, 4.5f, 32.0, 130.0, 5.0, 1.0f, 1.0f, 0.95f, 1.2f, 2.7f))
     }
 
     fun shot() { pool.play(shotId, 1f, 1f, 3, 0, 0.9f + Random.nextFloat() * 0.08f) }
@@ -76,6 +87,28 @@ class Sounds(context: Context) {
 
     fun sniperShot() { pool.play(sniperId, 1f, 1f, 3, 0, 0.95f + Random.nextFloat() * 0.06f) }
     fun impact() { pool.play(impactId, 1f, 1f, 2, 0, 1f) }
+    fun silencedShot() { pool.play(silencedId, 1f, 1f, 3, 0, 0.95f + Random.nextFloat() * 0.1f) }
+
+    /** Uzun silahların atış sesi (0 makineli, 1 piyade tüfeği, 2 pompalı, 3 ağır makineli). */
+    fun gunShot(kind: Int) {
+        val id = when (kind) {
+            0 -> smgId
+            1 -> rifleId
+            2 -> shotgunId
+            else -> lmgId
+        }
+        pool.play(id, 1f, 1f, 3, 0, 0.94f + Random.nextFloat() * 0.1f)
+    }
+
+    /** Mekanik sesler perdesi değiştirilerek farklı silahlarda da kullanılır. */
+    fun rackBack(rate: Float) { pool.play(rackBackId, 1f, 1f, 1, 0, rate) }
+    fun slideForward(rate: Float) { pool.play(slideForwardId, 1f, 1f, 1, 0, rate) }
+    fun magIn(rate: Float) { pool.play(magInId, 1f, 1f, 1, 0, rate) }
+    fun magOut(rate: Float) { pool.play(magOutId, 1f, 1f, 1, 0, rate) }
+    fun casing(volume: Float, rate: Float) {
+        val id = casingIds[Random.nextInt(casingIds.size)]
+        pool.play(id, volume, volume, 0, 0, rate * (0.92f + Random.nextFloat() * 0.16f))
+    }
 
     fun release() = pool.release()
 
@@ -201,6 +234,82 @@ class Sounds(context: Context) {
         val fade = (0.4f * sr).toInt()
         for (j in 0 until fade) out[n - 1 - j] *= j.toFloat() / fade
         return normalize(out, 2.4f)
+    }
+
+    /**
+     * Genel atış sesi: çatlama, havlama, gövde ve bas darbe katmanları; ardından kısa poligon yankısı.
+     * dur: saniye, crackD/barkD/bodyD: sönme hızları, f0/f1: bas darbenin başlangıç/bitiş frekansı,
+     * boomD: bas sönmesi, wCrack/wBark/wBody/wBoom: karışım ağırlıkları, drive: doyurma.
+     */
+    private fun synthShot(
+        seed: Int, dur: Float, crackD: Float, barkD: Float, bodyD: Float,
+        f1: Double, f0: Double, boomD: Double,
+        wCrack: Float, wBark: Float, wBody: Float, wBoom: Float, drive: Float
+    ): FloatArray {
+        val n = (sr * dur).toInt()
+        val rnd = Random(seed)
+        val crack = FloatArray(n)
+        val bark = FloatArray(n)
+        val body = FloatArray(n)
+        val boom = FloatArray(n)
+        var bpHi = 0f
+        var bpLo = 0f
+        var lp1 = 0f
+        var lp2 = 0f
+        var phase = 0.0
+        for (i in 0 until n) {
+            val t = i.toFloat() / sr
+            val noise = rnd.nextFloat() * 2f - 1f
+            crack[i] = noise * exp(-t * crackD)
+            bpHi += (noise - bpHi) * 0.2f
+            bpLo += (bpHi - bpLo) * 0.03f
+            bark[i] = (bpHi - bpLo) * exp(-t * barkD)
+            val k = 0.012f + 0.15f * exp(-t * 14f)
+            lp1 += (noise - lp1) * k
+            lp2 += (lp1 - lp2) * k
+            body[i] = lp2 * exp(-t * bodyD)
+            val f = f1 + (f0 - f1) * exp(-t * 16.0)
+            phase += 2 * PI * f / sr
+            boom[i] = (sin(phase) * exp(-t * boomD)).toFloat()
+        }
+        peak(crack); peak(bark); peak(body); peak(boom)
+        val dry = FloatArray(n)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sr
+            val attack = min(1f, t / 0.0004f)
+            dry[i] = tanh((crack[i] * wCrack + bark[i] * wBark + body[i] * wBody + boom[i] * wBoom) * attack * drive)
+        }
+        val out = dry.copyOf()
+        val taps = arrayOf(0.021f to 0.4f, 0.047f to 0.28f, 0.083f to 0.18f, 0.13f to 0.1f)
+        var lp = 0f
+        val dark = FloatArray(n)
+        for (i in 0 until n) { lp += (dry[i] - lp) * 0.25f; dark[i] = lp }
+        for ((delay, gain) in taps) {
+            val off = (delay * sr).toInt()
+            for (i in off until n) out[i] += dark[i - off] * gain
+        }
+        val fade = (0.2f * sr).toInt()
+        for (j in 0 until fade) out[n - 1 - j] *= j.toFloat() / fade
+        return normalize(out, 2.4f)
+    }
+
+    /** Susturuculu atış: kısa, boğuk bir "puf" ve mekanizmanın tıkırtısı. */
+    private fun synthSilenced(): FloatArray {
+        val n = (sr * 0.45f).toInt()
+        val out = FloatArray(n)
+        val rnd = Random(77)
+        var lp1 = 0f
+        var lp2 = 0f
+        for (i in 0 until n) {
+            val t = i.toFloat() / sr
+            val noise = rnd.nextFloat() * 2f - 1f
+            lp1 += (noise - lp1) * 0.09f
+            lp2 += (lp1 - lp2) * 0.09f
+            out[i] = lp2 * exp(-t * 22f) * 3f + noise * exp(-t * 400f) * 0.15f
+        }
+        hit(out, 0.012f, floatArrayOf(1900f, 3100f, 4600f), 120f, 0.5f, 0.25f, rnd)
+        hit(out, 0f, floatArrayOf(70f, 110f), 30f, 0f, 0.5f, rnd)
+        return normalize(out, 1.6f)
     }
 
     /** Uzaktaki hedefe isabet: boğuk bir "tok" ses. */

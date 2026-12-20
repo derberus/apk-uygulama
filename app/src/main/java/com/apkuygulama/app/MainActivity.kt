@@ -36,21 +36,31 @@ class MainActivity : Activity() {
         setContentView(v)
     }
 
-    private fun showMenu(): Unit = show(MenuView(this, { showPistol() }, { showSniper() }))
-    private fun showPistol(): Unit = show(GameView(this, sounds) { showMenu() })
+    private fun showMenu(page: Int = 0): Unit = show(MenuView(this, page, { showWeapon(it) }, { showSniper() }))
     private fun showSniper(): Unit = show(SniperView(this, sounds) { showMenu() })
+
+    /** 0 tabanca, 1-4 uzun silahlar (LongGuns.all sırasıyla). */
+    private fun showWeapon(i: Int) {
+        if (i == 0) show(GameView(this, sounds) { showMenu(1) })
+        else show(LongGunView(this, sounds, LongGuns.all[i - 1]) { showMenu(1) })
+    }
 
     private fun pauseCurrent() {
         when (val v = current) {
             is GameView -> v.pause()
             is SniperView -> v.pause()
+            is LongGunView -> v.pause()
         }
     }
 
     @Deprecated("Geri tuşu: oyundan menüye döner")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (current is MenuView) super.onBackPressed() else showMenu()
+        when (val v = current) {
+            is MenuView -> if (!v.back()) super.onBackPressed()
+            is GameView, is LongGunView -> showMenu(1)
+            else -> showMenu()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

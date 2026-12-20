@@ -13,13 +13,41 @@ import android.view.MotionEvent
 import android.view.View
 import kotlin.math.min
 
-/** Açılış menüsü: tabanca ya da keskin nişancı modu seçilir. */
+/**
+ * Açılış menüsü: atış poligonu (silahlar) ya da keskin nişancı modu seçilir.
+ * Poligon sayfasında beş silah vardır: tabanca, hafif makineli, piyade tüfeği, pompalı, ağır makineli.
+ */
 @SuppressLint("ViewConstructor")
 class MenuView(
     context: Context,
-    private val onPistol: () -> Unit,
+    startPage: Int,
+    private val onWeapon: (Int) -> Unit,
     private val onSniper: () -> Unit
 ) : View(context) {
+
+    /** 0 ana sayfa, 1 silah seçimi */
+    var page = startPage
+        private set
+    private val weaponCards = Array(5) { i ->
+        val col = i % 3
+        val row = i / 3
+        val x = if (row == 0) 120f + col * 470f else 355f + col * 470f
+        val y = 210f + row * 330f
+        RectF(x, y, x + 420f, y + 290f)
+    }
+    private val backBtn = RectF(20f, 20f, 180f, 90f)
+    private val weaponNames = arrayOf("TABANCA", "HAFİF MAKİNELİ", "PİYADE TÜFEĞİ", "POMPALI", "AĞIR MAKİNELİ")
+    private val weaponSub = arrayOf("NX-9 • 9×19", "HM-9 • seri atış", "OT-556 • 5.56", "PM-12 • 12 kalibre", "AM-7 • 100'lük kutu")
+
+    /** Geri tuşu: silah sayfasındaysa ana sayfaya döner. */
+    fun back(): Boolean {
+        if (page == 1) {
+            page = 0
+            invalidate()
+            return true
+        }
+        return false
+    }
 
     private val vw = 1600f
     private val vh = 900f
@@ -70,10 +98,14 @@ class MenuView(
         val y = (e.y - offY) / scale
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                pressed = when {
-                    pistolCard.contains(x, y) -> pistolCard
-                    sniperCard.contains(x, y) -> sniperCard
-                    else -> null
+                pressed = if (page == 0) {
+                    when {
+                        pistolCard.contains(x, y) -> pistolCard
+                        sniperCard.contains(x, y) -> sniperCard
+                        else -> null
+                    }
+                } else {
+                    weaponCards.firstOrNull { it.contains(x, y) } ?: if (backBtn.contains(x, y)) backBtn else null
                 }
                 invalidate()
             }
@@ -82,7 +114,13 @@ class MenuView(
                 pressed = null
                 invalidate()
                 if (p != null && p.contains(x, y)) {
-                    if (p === pistolCard) onPistol() else onSniper()
+                    when {
+                        p === pistolCard -> page = 1
+                        p === sniperCard -> onSniper()
+                        p === backBtn -> page = 0
+                        else -> onWeapon(weaponCards.indexOf(p))
+                    }
+                    invalidate()
                 }
             }
             MotionEvent.ACTION_CANCEL -> { pressed = null; invalidate() }
@@ -96,6 +134,11 @@ class MenuView(
         canvas.translate(offX, offY)
         canvas.scale(scale, scale)
 
+        if (page == 1) {
+            drawWeapons(canvas)
+            canvas.restore()
+            return
+        }
         canvas.drawText("ATIŞ OYUNLARI", vw / 2f, 160f, title)
 
         drawCard(canvas, pistolCard)
@@ -103,8 +146,8 @@ class MenuView(
         canvas.drawRoundRect(330f, 330f, 630f, 380f, 8f, 8f, icon)
         canvas.drawRoundRect(360f, 375f, 420f, 500f, 10f, 10f, icon)
         canvas.drawRoundRect(420f, 380f, 470f, 430f, 20f, 20f, iconStroke)
-        canvas.drawText("TABANCA", pistolCard.centerX(), 600f, big)
-        canvas.drawText("Sürgü çek, şarjör tak, ateş et", pistolCard.centerX(), 650f, small)
+        canvas.drawText("SİLAHLAR", pistolCard.centerX(), 600f, big)
+        canvas.drawText("Tabanca, makineli, pompalı...", pistolCard.centerX(), 650f, small)
 
         drawCard(canvas, sniperCard)
         // Dürbün simgesi
@@ -117,9 +160,68 @@ class MenuView(
         val prefs = context.getSharedPreferences(SniperView.PREFS, Context.MODE_PRIVATE)
         val level = prefs.getInt(SniperView.KEY_LEVEL, 1)
         val gold = prefs.getInt(SniperView.KEY_GOLD, 0)
-        canvas.drawText("Görev $level   •   Altın $gold", cx, 650f, small)
+        canvas.drawText("Görev ${level.coerceAtMost(SniperView.MISSIONS)}   •   $gold $", cx, 650f, small)
 
         canvas.restore()
+    }
+
+    private fun drawWeapons(c: Canvas) {
+        c.drawText("SİLAH SEÇ", vw / 2f, 150f, title)
+        drawCard(c, backBtn)
+        small.color = Color.WHITE
+        c.drawText("GERİ", backBtn.centerX(), backBtn.centerY() + 11f, small)
+        small.color = Color.rgb(190, 195, 200)
+        for (i in 0 until 5) {
+            val r = weaponCards[i]
+            drawCard(c, r)
+            c.save()
+            c.translate(r.centerX(), r.top + 110f)
+            drawSilhouette(c, i)
+            c.restore()
+            big.textSize = 40f
+            c.drawText(weaponNames[i], r.centerX(), r.bottom - 70f, big)
+            big.textSize = 52f
+            c.drawText(weaponSub[i], r.centerX(), r.bottom - 28f, small)
+        }
+    }
+
+    /** Kartlardaki basit silah siluetleri (merkez 0,0; namlu sağa). */
+    private fun drawSilhouette(c: Canvas, i: Int) {
+        when (i) {
+            0 -> {
+                c.drawRoundRect(-110f, -40f, 110f, -5f, 6f, 6f, icon)
+                c.drawRoundRect(-90f, -10f, -45f, 70f, 8f, 8f, icon)
+            }
+            1 -> {
+                c.drawRoundRect(-80f, -40f, 90f, 0f, 10f, 10f, icon)
+                c.drawRect(90f, -28f, 150f, -14f, icon)
+                c.drawLine(-80f, -30f, -150f, -30f, iconStroke)
+                c.drawLine(-80f, -8f, -145f, -5f, iconStroke)
+                c.drawRoundRect(-40f, -5f, -10f, 60f, 6f, 6f, icon)
+                c.drawRoundRect(20f, -5f, 48f, 75f, 6f, 6f, icon)
+            }
+            2 -> {
+                c.drawRoundRect(-185f, -35f, -60f, 25f, 10f, 10f, icon)
+                c.drawRoundRect(-60f, -45f, 70f, 0f, 6f, 6f, icon)
+                c.drawRect(70f, -38f, 190f, -18f, icon)
+                c.drawRoundRect(-20f, 0f, 5f, 60f, 6f, 6f, icon)
+                c.drawRoundRect(25f, 0f, 60f, 80f, 8f, 8f, icon)
+            }
+            3 -> {
+                c.drawRoundRect(-190f, -30f, -70f, 25f, 10f, 10f, icon)
+                c.drawRoundRect(-75f, -40f, 10f, 5f, 8f, 8f, icon)
+                c.drawRect(10f, -32f, 195f, -18f, icon)
+                c.drawRoundRect(20f, -18f, 120f, 0f, 6f, 6f, icon)
+            }
+            else -> {
+                c.drawRoundRect(-190f, -30f, -80f, 25f, 10f, 10f, icon)
+                c.drawRoundRect(-85f, -50f, 40f, 10f, 8f, 8f, icon)
+                c.drawRoundRect(40f, -40f, 110f, -5f, 6f, 6f, icon)
+                c.drawRect(110f, -30f, 200f, -16f, icon)
+                c.drawRoundRect(-30f, 10f, 30f, 75f, 6f, 6f, icon)
+                c.drawLine(110f, -10f, 180f, 40f, iconStroke)
+            }
+        }
     }
 
     private fun drawCard(c: Canvas, r: RectF) {

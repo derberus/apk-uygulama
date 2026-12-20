@@ -48,6 +48,20 @@ class SniperView(
         const val PREFS = "nisanci"
         const val KEY_LEVEL = "level"
         const val KEY_GOLD = "gold"
+        const val KEY_OWNED = "owned"
+        const val KEY_EQUIP = "equip"
+        const val MISSIONS = 20
+
+        /** Görevin ödülü: 1. görev 500, sonra her görev 250 fazla. */
+        fun rewardFor(level: Int) = 500 + (level - 1) * 250
+
+        /** Hedefin zırh seviyesi: 0 yok, 1 hafif yelek, 2 ağır yelek, 3 tam zırh. */
+        fun armorFor(level: Int) = when {
+            level >= 15 -> 3
+            level >= 10 -> 2
+            level >= 5 -> 1
+            else -> 0
+        }
 
         const val VW = 1600f
         const val VH = 900f
@@ -57,37 +71,40 @@ class SniperView(
         const val SCX = 800f
         const val SCY = 440f
         const val SCOPE_R = 390f
-        const val BULLET_V = 850f
         const val MIN_Z = 3.5f
-        const val MAX_Z = 10f
         /** Geniş bakışta fotoğraf bu kadar büyütülür; insanlar daha yakın görünür. */
         const val WS = 1.7f
         const val VIEW_W = VW / WS
         const val VIEW_H = VH / WS
-        const val MAX_AMMO = 5
         /** Dürbünün sıfırlandığı mesafe (metre). */
         const val ZERO = 300f
         const val CAM_FLIGHT = 2.4f
 
-        // 3B hazırlanmış insan resimleri (tools/people_render.py): katman başına bir şerit
-        const val SPR_W = 128
-        const val SPR_H = 240
-        const val SPR_AX = 64f
-        const val SPR_AY = 226f
-        const val SPR_PPM = 120f
-        const val SPR_IDLE = 14
-        const val SPR_LYING_X = 15 * SPR_W
-        const val SPR_LW = 320
-        const val SPR_LH = 160
-        const val SPR_LAX = 160f
-        const val SPR_LAY = 92f
-        // katmanlar: deri, üst giysi, pantolon, ayakkabı, saç, şapka
+        // 3B hazırlanmış insan resimleri (tools/people_render.py): katman başına bir atlas, satırda 20 kare
+        const val SPR_W = 108
+        const val SPR_H = 200
+        const val SPR_AX = 54f
+        const val SPR_AY = 188f
+        const val SPR_PPM = 100f
+        const val SPR_COLS = 20
+        const val F_WALK = 0      // 16 kare yürüme
+        const val F_RUN = 16      // 12 kare koşma
+        const val F_IDLE = 28     // 6 kare: nefes alıp etrafına bakma
+        const val F_PHONE = 34    // telefona bakma
+        const val F_FALL = 35     // 4 kare yere yığılma
+        const val SPR_LYING_Y = 2 * SPR_H
+        const val SPR_LW = 268
+        const val SPR_LH = 134
+        const val SPR_LAX = 134f
+        const val SPR_LAY = 77f
+        // katmanlar: deri, üst giysi, pantolon, ayakkabı, kısa saç, şapka, uzun saç
         const val L_SKIN = 0
         const val L_TOP = 1
         const val L_PANTS = 2
         const val L_SHOES = 3
         const val L_HAIR = 4
         const val L_HAT = 5
+        const val L_HAIR2 = 6
 
         const val ST_BRIEF = 0
         const val ST_PLAY = 1
@@ -95,6 +112,8 @@ class SniperView(
         const val ST_RESULT = 3
         /** İsabetli atıştan hemen önce ekranda bir söz yazılır. */
         const val ST_QUOTE = 4
+        /** Görev seçimi ve silah mağazası. */
+        const val ST_HUB = 5
 
 
         const val P_IDLE = 0
@@ -134,7 +153,7 @@ class SniperView(
             val opts = BitmapFactory.Options().apply { inScaled = false }
             val ids = intArrayOf(
                 R.drawable.people_skin, R.drawable.people_top, R.drawable.people_pants,
-                R.drawable.people_shoes, R.drawable.people_hair, R.drawable.people_hat
+                R.drawable.people_shoes, R.drawable.people_hair, R.drawable.people_hat, R.drawable.people_hair2
             )
             val arr = Array(ids.size) { BitmapFactory.decodeResource(ctx.resources, ids[it], opts) }
             people = arr
@@ -194,8 +213,9 @@ class SniperView(
 
     private inner class Person(
         private val path: WPath?, startT: Float, bx: Float, by: Float,
-        private val jacket: Int, private val pants: Int, private val skin: Int,
-        private val hair: Int, private val hat: Int, val isTarget: Boolean
+        jacket: Int, pants: Int, skin: Int, hair: Int, private val hat: Int, val isTarget: Boolean,
+        private val longHair: Boolean, private val wScale: Float, private val hScale: Float,
+        private val phoneUser: Boolean
     ) {
         var x = bx
         var y = by
@@ -206,26 +226,39 @@ class SniperView(
         var dir = if (Random.nextBoolean()) 1f else -1f
         var state = P_IDLE
         var stateT = Random.nextFloat() * 3f
-        var phase = Random.nextFloat() * 6f
+        /** Yürüme döngüsündeki yer (0..1); yol alındıkça ilerler, böylece ayaklar kaymaz. */
+        var phase = Random.nextFloat()
+        var speed = 0f
+        private val walkSpeed = 1.15f + Random.nextFloat() * 0.4f
+        private val runSpeed = 3.6f + Random.nextFloat() * 1.2f
         var fall = 0f
-        var fallDir = 1f
         var alertDelay = -1f
         var alertFromX = 0f
         var canWalk = walker
+        var wounded = false
+        private var turnAfter = false
+        private var lookT = -1f
+        private var onPhone = phoneUser && Random.nextBoolean()
         val alive get() = state != P_DEAD && state != P_GONE
         val s get() = ppm(y)
-        val headY get() = y - 1.66f * s
+        val headY get() = y - 1.66f * s * hScale
         private val tmp = FloatArray(2)
         var faceLeft = Random.nextBoolean()
         /** Her katman için kişinin rengi (akşam ışığına ve pusa uydurulmuş). */
-        private val filters = arrayOfNulls<PorterDuffColorFilter>(6)
+        private val filters = arrayOfNulls<PorterDuffColorFilter>(7)
 
         init {
             place()
+            if (walker && Random.nextFloat() < 0.6f) {
+                state = P_WALK
+                stateT = 2f + Random.nextFloat() * 6f
+                speed = walkSpeed
+                onPhone = false
+            }
             val hz = ((420f - y) / 320f).coerceIn(0f, 0.45f)
             val shoes = intArrayOf(Color.rgb(30, 26, 22), Color.rgb(20, 20, 22), Color.rgb(210, 210, 205), Color.rgb(90, 60, 40))
-            val cols = intArrayOf(skin, jacket, pants, shoes[Random.nextInt(shoes.size)], hair, if (hat != 0) hat else hair)
-            for (i in 0 until 6) {
+            val cols = intArrayOf(skin, jacket, pants, shoes[Random.nextInt(shoes.size)], hair, if (hat != 0) hat else hair, hair)
+            for (i in 0 until 7) {
                 val c = tone(cols[i], hz * 0.8f)
                 // Resimler gri tonlu ışıklı; renkle çarpılınca biraz kararır, bu yüzden hafif aç
                 val boost = Color.rgb(
@@ -245,6 +278,21 @@ class SniperView(
             y = tmp[1]
         }
 
+        /** Hıza göre yol alır; adım boyu hızla uzar (yavaş yürüyen kısa, koşan uzun adım atar). */
+        private fun advance(dt: Float) {
+            val m = speed * dt
+            t += dir * m * s
+            phase = (phase + m / (0.85f + 0.45f * speed)) % 1f
+            place()
+        }
+
+        private fun stop(turn: Boolean) {
+            state = P_IDLE
+            stateT = 0.6f + Random.nextFloat() * (if (turn) 1.2f else 3.5f)
+            turnAfter = turn
+            if (phoneUser && !turn && Random.nextFloat() < 0.5f) onPhone = true
+        }
+
         fun update(dt: Float) {
             if (alertDelay > 0f) {
                 alertDelay -= dt
@@ -252,39 +300,56 @@ class SniperView(
             }
             when (state) {
                 P_IDLE -> {
+                    // Birden durmaz, birkaç adımda yavaşlar
+                    if (speed > 0.05f) {
+                        speed = max(0f, speed - 3.5f * dt)
+                        advance(dt)
+                        t = t.coerceIn(tMin, tMax)
+                    }
+                    if (lookT >= 0f) {
+                        lookT += dt
+                        if (lookT > 3.4f) lookT = -1f
+                    }
                     stateT -= dt
                     if (stateT <= 0f) {
-                        if (canWalk) {
+                        if (turnAfter) {
+                            dir = -dir
+                            turnAfter = false
+                        }
+                        if (canWalk && Random.nextFloat() < 0.75f) {
                             state = P_WALK
-                            stateT = 3f + Random.nextFloat() * 6f
-                            if (Random.nextFloat() < 0.5f) dir = -dir
-                        } else stateT = 2f
+                            stateT = 4f + Random.nextFloat() * 7f
+                            onPhone = false
+                            lookT = -1f
+                        } else {
+                            stateT = 2f + Random.nextFloat() * 3f
+                            if (!onPhone && lookT < 0f && Random.nextFloat() < 0.6f) lookT = 0f
+                        }
                     }
                 }
                 P_WALK -> {
-                    t += dir * 1.3f * s * dt
-                    phase += dt * 7f
-                    if (t < tMin) { t = tMin; dir = 1f }
-                    if (t > tMax) { t = tMax; dir = -1f }
-                    place()
-                    stateT -= dt
-                    if (stateT <= 0f) {
-                        state = P_IDLE
-                        stateT = 1f + Random.nextFloat() * 3f
+                    speed = min(walkSpeed, speed + 2.5f * dt)
+                    advance(dt)
+                    if (t <= tMin || t >= tMax) {
+                        t = t.coerceIn(tMin, tMax)
+                        stop(true)
+                    } else {
+                        stateT -= dt
+                        if (stateT <= 0f) stop(Random.nextFloat() < 0.35f)
                     }
                 }
                 P_PANIC -> {
                     val p = path
                     if (p != null) {
-                        t += dir * 4.5f * s * dt
-                        phase += dt * 11f
-                        if (t <= 0f || t >= p.len) state = P_GONE else place()
+                        speed = min(runSpeed, speed + 7f * dt)
+                        advance(dt)
+                        if (t <= 0f || t >= p.len) state = P_GONE
                     } else {
                         stateT -= dt
                         if (stateT <= 0f) state = P_GONE
                     }
                 }
-                P_DEAD -> fall = min(1f, fall + dt * 2.5f)
+                P_DEAD -> fall = min(1f, fall + dt * 1.7f)
             }
         }
 
@@ -292,6 +357,8 @@ class SniperView(
             if (!alive) return
             state = P_PANIC
             stateT = 0.6f
+            onPhone = false
+            lookT = -1f
             val p = path ?: return
             // Atışın geldiği yerden uzak uca doğru kaçar
             p.at(0f, tmp)
@@ -304,7 +371,6 @@ class SniperView(
         fun kill() {
             state = P_DEAD
             fall = 0f
-            fallDir = if (Random.nextBoolean()) 1f else -1f
             alertDelay = -1f
         }
 
@@ -321,25 +387,27 @@ class SniperView(
             val k = s / SPR_PPM
             c.save()
             c.translate(x, y)
-            val lying = state == P_DEAD && fall > 0.9f
-            if (lying) {
-                c.scale(if (fallDir > 0) k else -k, k)
-                sprSrc.set(SPR_LYING_X, 0, SPR_LYING_X + SPR_LW, SPR_LH)
+            c.scale(if (faceLeft) k * wScale else -k * wScale, k * hScale)
+            if (state == P_DEAD && fall >= 1f) {
+                sprSrc.set(0, SPR_LYING_Y, SPR_LW, SPR_LYING_Y + SPR_LH)
                 sprDst.set(-SPR_LAX, -SPR_LAY, SPR_LW - SPR_LAX, SPR_LH - SPR_LAY)
             } else {
-                if (state == P_DEAD) c.rotate(fall * 80f * fallDir)
-                c.scale(if (faceLeft) k else -k, k)
-                val twoPi = (2.0 * Math.PI).toFloat()
-                val frame = when (state) {
-                    P_WALK -> ((phase / twoPi * 8f).toInt() % 8 + 8) % 8
-                    P_PANIC -> 8 + ((phase / twoPi * 6f).toInt() % 6 + 6) % 6
-                    else -> SPR_IDLE
+                val frame = when {
+                    state == P_DEAD -> F_FALL + min(3, (fall * 4f).toInt())
+                    state == P_PANIC -> F_RUN + ((phase * 12f).toInt() % 12 + 12) % 12
+                    state == P_WALK || speed > 0.35f -> F_WALK + ((phase * 16f).toInt() % 16 + 16) % 16
+                    onPhone -> F_PHONE
+                    lookT >= 0f -> F_IDLE + min(5, (lookT / 3.4f * 6f).toInt())
+                    else -> F_IDLE
                 }
-                sprSrc.set(frame * SPR_W, 0, frame * SPR_W + SPR_W, SPR_H)
+                val col = frame % SPR_COLS
+                val row = frame / SPR_COLS
+                sprSrc.set(col * SPR_W, row * SPR_H, col * SPR_W + SPR_W, row * SPR_H + SPR_H)
                 sprDst.set(-SPR_AX, -SPR_AY, SPR_W - SPR_AX, SPR_H - SPR_AY)
             }
-            for (l in 0 until 6) {
-                if (l == L_HAIR && hat != 0) continue
+            for (l in LAYER_ORDER) {
+                if (l == L_HAIR && (hat != 0 || longHair)) continue
+                if (l == L_HAIR2 && !longHair) continue
                 if (l == L_HAT && hat == 0) continue
                 sprPaint.colorFilter = filters[l]
                 c.drawBitmap(peopleBmp[l], sprSrc, sprDst, sprPaint)
@@ -350,14 +418,16 @@ class SniperView(
         fun hit(px: Float, py: Float): Int {
             if (!alive) return HIT_NONE
             val s = this.s
-            val lx = (px - x) / s
-            val ly = (py - y) / s
+            val lx = (px - x) / (s * wScale)
+            val ly = (py - y) / (s * hScale)
             if (lx * lx + (ly + 1.66f) * (ly + 1.66f) <= 0.15f * 0.15f) return HIT_HEAD
             if (lx in -0.26f..0.26f && ly in -1.55f..-0.82f) return HIT_BODY
             if (lx in -0.22f..0.22f && ly in -0.9f..0f) return HIT_BODY
             return HIT_NONE
         }
     }
+
+    private val LAYER_ORDER = intArrayOf(L_SKIN, L_TOP, L_PANTS, L_SHOES, L_HAIR, L_HAIR2, L_HAT)
 
     private class Puff(var x: Float, var y: Float, var r: Float, val grow: Float, val color: Int) {
         var life = 0f
@@ -367,8 +437,20 @@ class SniperView(
     // ================= Durum =================
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private var level = prefs.getInt(KEY_LEVEL, 1)
+    /** Açılmış en yüksek görev (bir önceki tamamlanınca açılır). */
+    private var unlocked = prefs.getInt(KEY_LEVEL, 1).coerceIn(1, MISSIONS + 1)
+    /** Oynanan görev. */
+    private var level = min(unlocked, MISSIONS)
     private var gold = prefs.getInt(KEY_GOLD, 0)
+    /** Sahip olunan tüfekler (bit maskesi; ilki her zaman var). */
+    private var owned = prefs.getInt(KEY_OWNED, 1) or 1
+    private var equip = prefs.getInt(KEY_EQUIP, 0).coerceIn(0, Rifles.all.size - 1)
+    private val rifle get() = Rifles.all[equip]
+    private var armor = 0
+    private var hubTab = 0
+    private var shopSel = equip
+    private var flashMsg = ""
+    private var flashMsgT = 0f
     private val photo: Array<Bitmap> = loadTiles(context)
     private val peopleBmp: Array<Bitmap> = loadPeople(context)
     private val bulletBmp: Bitmap = BitmapFactory.decodeResource(
@@ -385,16 +467,17 @@ class SniperView(
     private var assist = true
     private val briefLines = ArrayList<String>()
 
-    private var state = ST_BRIEF
+    private var state = ST_HUB
     private var scoped = false
     private var camX = 300f
     private var camY = 300f
     private var aimX = 0f
     private var aimY = 0f
     private var zoom = 5f
+    private var maxZ = 10f
     private var zoomNow = 1f
 
-    private var ammo = MAX_AMMO
+    private var ammo = 5
     private var boltReady = true
     private var needBolt = false
     private var boltT = 0f
@@ -445,9 +528,13 @@ class SniperView(
     private val boltBtn = RectF(1150f, 780f, 1320f, 865f)
     private val breathBtn = RectF(30f, 770f, 250f, 865f)
     private val zoomRect = RectF(1490f, 150f, 1570f, 560f)
-    private val startBtn = RectF(650f, 680f, 950f, 770f)
+    private val startBtn = RectF(820f, 690f, 1120f, 775f)
+    private val briefBack = RectF(480f, 690f, 780f, 775f)
     private val resultMain = RectF(560f, 560f, 1040f, 650f)
     private val resultMenu = RectF(650f, 675f, 950f, 750f)
+    private val tabMissions = RectF(470f, 105f, 790f, 175f)
+    private val tabRifles = RectF(810f, 105f, 1130f, 175f)
+    private val buyBtn = RectF(1080f, 755f, 1560f, 840f)
 
     // ================= Boyalar =================
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -515,10 +602,10 @@ class SniperView(
     }
     private val triPath = Path()
     // Birinci şahıs tüfek ve eller: 3B olarak önceden hesaplanmış, saydam arka planlı resim
-    private val rifleBmp: Bitmap = BitmapFactory.decodeResource(
-        context.resources, R.drawable.rifle_fp,
-        BitmapFactory.Options().apply { inScaled = false }
-    )
+    private val rifleBmps = arrayOfNulls<Bitmap>(Rifles.all.size)
+    private fun rifleBmp(i: Int): Bitmap = rifleBmps[i] ?: BitmapFactory.decodeResource(
+        context.resources, Rifles.all[i].image, BitmapFactory.Options().apply { inScaled = false }
+    ).also { rifleBmps[i] = it }
     private val rifleDst = RectF()
     private val objPanel = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 10, 12, 16) }
     private val objText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -543,6 +630,7 @@ class SniperView(
 
     init {
         buildMission()
+        state = ST_HUB
     }
 
     fun pause() {
@@ -567,7 +655,10 @@ class SniperView(
         puffs.clear()
         state = ST_BRIEF
         scoped = false
-        ammo = MAX_AMMO
+        ammo = rifle.mag
+        maxZ = rifle.maxZoom
+        zoom = min(zoom, maxZ)
+        armor = armorFor(level)
         boltReady = true
         needBolt = false
         boltT = 0f
@@ -576,7 +667,8 @@ class SniperView(
         shotsFired = 0
         assist = level <= 3
 
-        val windMax = min(1f + level * 0.7f, 9f)
+        // Rüzgâr hafif: ilk görevlerde neredeyse yok, en fazla 3 m/s
+        val windMax = min(0.4f + level * 0.2f, 3f)
         wind = (if (rnd.nextBoolean()) 1f else -1f) * (0.3f + rnd.nextFloat() * 0.7f) * windMax
 
         // Siviller
@@ -597,7 +689,10 @@ class SniperView(
             7 -> pI
             8 -> roofTall
             9 -> pJ
-            else -> arrayOf(pE, pH, pK, pL, pI, pJ, null, roofTall, roofWhite)[rnd.nextInt(9)]
+            10 -> pF
+            11 -> pK
+            12 -> roofWhite
+            else -> arrayOf(pE, pH, pK, pL, pI, pJ, null, roofTall, roofWhite, pD, pF)[rnd.nextInt(11)]
         }
         target = makePerson(rnd, spec, true)
         if (level == 1) target.canWalk = false
@@ -612,12 +707,17 @@ class SniperView(
         briefLines.clear()
         briefLines.add("Hedef: kırmızı ceketli, siyah şapkalı adam.")
         briefLines.add("Konum: $targetDesc.")
-        briefLines.add("Mesafe: yaklaşık ${(distAt(target.y) / 10f).roundToInt() * 10} m")
-        briefLines.add("Rüzgâr: ${fmt1(abs(wind))} m/s ${if (wind > 0) "sağa →" else "← sola"}")
-        briefLines.add("Mermi: $MAX_AMMO.  Sivil vurursan görev biter.")
+        briefLines.add("Mesafe: yaklaşık ${(distAt(target.y) / 10f).roundToInt() * 10} m   •   Rüzgâr: ${fmt1(abs(wind))} m/s ${if (wind > 0) "→" else "←"}")
+        briefLines.add("Ödül: ${money(missionReward())}${if (level < unlocked) " (tekrar oynandığı için azaltıldı)" else ""}")
+        briefLines.add("Tüfeğin: ${rifle.name}  (Güç ${rifle.power}, ${rifle.mag} mermi)")
+        when {
+            armor == 0 -> briefLines.add("Hedefte zırh yok. Sivil vurursan görev biter.")
+            rifle.power > armor + 1 -> briefLines.add("Hedef zırhlı yelek giyiyor, ama tüfeğin deler.")
+            else -> briefLines.add("Hedef zırhlı! Gövdeye vurursan kaçar: KAFAYA nişan al ya da güçlü tüfek al.")
+        }
         briefLines.add(
             if (assist) "İpucu: Dürbündeki kırmızı nokta merminin gideceği yeri gösterir."
-            else "İpucu: Dürbün 300 m için ayarlı. Uzakta mermi düşer, rüzgâr kaydırır."
+            else "İpucu: Dürbünün altında ne kadar düzeltme gerektiği yazar."
         )
     }
 
@@ -641,19 +741,24 @@ class SniperView(
         }
         val skin = skins[rnd.nextInt(skins.size)]
         val hair = hairs[rnd.nextInt(hairs.size)]
+        val longHair = !isTarget && rnd.nextFloat() < 0.35f
+        // Boy ve yapı farkı: herkes aynı kalıptan çıkmış gibi görünmesin
+        val hs = if (isTarget) 1.02f else 0.93f + rnd.nextFloat() * 0.12f - (if (longHair) 0.03f else 0f)
+        val ws = (if (longHair) 0.92f else 1f) * (0.92f + rnd.nextFloat() * 0.16f)
+        val phone = !isTarget && rnd.nextFloat() < 0.3f
         return if (path != null) {
-            Person(path, rnd.nextFloat() * path.len, 0f, 0f, jacket, pants, skin, hair, hat, isTarget)
+            Person(path, rnd.nextFloat() * path.len, 0f, 0f, jacket, pants, skin, hair, hat, isTarget, longHair, ws, hs, phone)
         } else {
             val i = rnd.nextInt(balconies.size / 2)
             Person(null, 0f, balconies[i * 2] + (rnd.nextFloat() - 0.5f) * 12f, balconies[i * 2 + 1],
-                jacket, pants, skin, hair, hat, isTarget)
+                jacket, pants, skin, hair, hat, isTarget, longHair, ws, hs, phone)
         }
     }
 
     // ================= Atış ve balistik =================
 
-    private fun effAimX() = aimX + swayAmp * 2.25f * (sin(swayTime * 0.83f) + 0.5f * sin(swayTime * 2.1f + 1f)) / 1.5f
-    private fun effAimY() = aimY + swayAmp * 2.25f * (0.8f * sin(swayTime * 1.17f + 0.5f) + 0.4f * sin(swayTime * 2.7f)) / 1.2f
+    private fun effAimX() = aimX + swayAmp * rifle.stability * 2.25f * (sin(swayTime * 0.83f) + 0.5f * sin(swayTime * 2.1f + 1f)) / 1.5f
+    private fun effAimY() = aimY + swayAmp * rifle.stability * 2.25f * (0.8f * sin(swayTime * 1.17f + 0.5f) + 0.4f * sin(swayTime * 2.7f)) / 1.2f
 
     /** Gökyüzü mü? (Fotoğraftaki ufuk çizgisi kabaca) */
     private fun isSky(x: Float, y: Float) = if (x in 500f..850f) y < 30f else y < 95f
@@ -677,7 +782,7 @@ class SniperView(
 
     /** Mermi düşüşü (metre). */
     private fun dropM(d: Float): Float {
-        val t = d / BULLET_V
+        val t = d / rifle.velocity
         return 0.5f * 9.81f * t * t
     }
 
@@ -691,8 +796,8 @@ class SniperView(
     }
 
     private fun driftPx(d: Float): Float {
-        val t = d / BULLET_V
-        return wind * t * 0.55f * K / d
+        val t = d / rifle.velocity
+        return wind * t * 0.35f * (1f - rifle.windRes) * K / d
     }
 
     private fun fire() {
@@ -707,7 +812,14 @@ class SniperView(
         ammo--
         shotsFired++
         boltReady = false
-        needBolt = true
+        if (rifle.semi) {
+            // Yarı otomatik: gaz basıncı bir sonraki fişeği kendisi sürer
+            needBolt = false
+            boltClosed = true
+            boltT = rifle.cycle
+        } else {
+            needBolt = true
+        }
         val ax = effAimX()
         val ay = effAimY()
         val d = depthAt(ax, ay) ?: 1500f
@@ -717,11 +829,29 @@ class SniperView(
 
         if (p != null && (h == HIT_BODY || h == HIT_HEAD)) {
             if (p.isTarget) {
-                // Vuracağı anlaşıldı: önce söz, sonra tüfek sesi ve mermi kamerası
-                startQuote(ax, ay, ix, iy, h == HIT_HEAD)
+                if (h == HIT_HEAD || rifle.power > armor + 1) {
+                    // Vuracağı anlaşıldı: önce söz, sonra tüfek sesi ve mermi kamerası
+                    startQuote(ax, ay, ix, iy, h == HIT_HEAD)
+                    return
+                }
+                // Zırh mermiyi durdurdu: hedef sendeleyip kaçar
+                shotSound()
+                recoil = 1f
+                sounds.impact()
+                puffs.add(Puff(ix, iy, 0.08f * p.s, 0.5f * p.s, Color.rgb(200, 200, 190)))
+                p.wounded = true
+                p.alertFromX = ix
+                p.panic()
+                p.stateT = 3f
+                alertAll(ix)
+                showMsg("ZIRH! Mermi yeleğe takıldı. Kafaya nişan al!")
+                if (ammo == 0) {
+                    pendingFail = "Mermin bitti!"
+                    failT = 2.5f
+                }
                 return
             }
-            sounds.sniperShot()
+            shotSound()
             recoil = 1f
             p.kill()
             sounds.impact()
@@ -730,13 +860,14 @@ class SniperView(
             failT = 1.5f
             return
         }
-        sounds.sniperShot()
+        shotSound()
         recoil = 1f
         if (!isSky(ix, iy)) {
             val s = ppm(iy)
             puffs.add(Puff(ix, iy, 0.3f * s, 1.2f * s, Color.rgb(170, 160, 145)))
         }
-        alertAll(ix)
+        // Susturuculu tüfekle ıskalayınca kimse fark etmez
+        if (!rifle.silenced) alertAll(ix)
         if (ammo == 0) {
             pendingFail = "Mermin bitti!"
             failT = 2.5f
@@ -751,10 +882,31 @@ class SniperView(
         }
     }
 
+    private fun shotSound() {
+        if (rifle.silenced) sounds.silencedShot() else sounds.sniperShot()
+    }
+
+    private fun showMsg(m: String) {
+        flashMsg = m
+        flashMsgT = 3f
+    }
+
+    private fun missionReward() = if (level < unlocked) rewardFor(level) * 3 / 10 else rewardFor(level)
+
+    private fun money(v: Int): String {
+        val sb = StringBuilder(v.toString())
+        var i = sb.length - 3
+        while (i > 0) {
+            sb.insert(i, '.')
+            i -= 3
+        }
+        return "$sb $"
+    }
+
     private fun bolt() {
         if (!needBolt || boltT > 0f) return
         needBolt = false
-        boltT = 0.6f
+        boltT = rifle.cycle
         boltClosed = false
         sounds.rackBack()
     }
@@ -860,10 +1012,11 @@ class SniperView(
         resultSuccess = success
         resultReason = reason
         if (success) {
-            resultReward = 100 + level * 25 + (if (camHead) 75 else 0) + ammo * 10
+            val base = missionReward()
+            resultReward = base + (if (camHead) base / 4 else 0)
             gold += resultReward
-            level++
-            prefs.edit().putInt(KEY_LEVEL, level).putInt(KEY_GOLD, gold).apply()
+            if (level == unlocked) unlocked = level + 1
+            prefs.edit().putInt(KEY_LEVEL, unlocked).putInt(KEY_GOLD, gold).apply()
         } else {
             resultReward = 0
         }
@@ -881,7 +1034,7 @@ class SniperView(
             if (quoteDoneAt < 0f && (speechDone || quoteAll > 10f)) quoteDoneAt = quoteT
             if (quoteDoneAt >= 0f && quoteT >= quoteDoneAt + 0.35f) {
                 stopQuoteSound()
-                sounds.sniperShot()
+                shotSound()
                 recoil = 1f
                 startBulletCam(camFromX, camFromY, camToX, camToY, camHead)
             }
@@ -896,6 +1049,7 @@ class SniperView(
             }
         }
         swayTime += dtReal
+        if (flashMsgT > 0f) flashMsgT -= dtReal
         for (p in people) p.update(dt)
         val it = puffs.iterator()
         while (it.hasNext()) {
@@ -911,14 +1065,14 @@ class SniperView(
         val targetAmp = when {
             holdingBreath && stamina > 0.01f -> 0.15f
             holdingBreath -> 2.2f
-            else -> 1.1f
+            else -> 1.0f
         }
         swayAmp += (targetAmp - swayAmp) * min(1f, dtReal * 4f)
         recoil *= exp(-dtReal * 6f)
 
         if (boltT > 0f) {
             boltT -= dtReal
-            if (!boltClosed && boltT < 0.3f) {
+            if (!boltClosed && boltT < rifle.cycle * 0.5f) {
                 boltClosed = true
                 sounds.slideForward()
             }
@@ -999,11 +1153,15 @@ class SniperView(
 
     private fun onDown(x: Float, y: Float, id: Int) {
         when (state) {
+            ST_HUB -> onHubDown(x, y)
             ST_BRIEF -> {
                 if (startBtn.contains(x, y)) {
                     state = ST_PLAY
                     sounds.click(0.5f)
-                } else if (menuBtn.contains(x, y)) onMenu()
+                } else if (briefBack.contains(x, y)) {
+                    state = ST_HUB
+                    sounds.click(0.5f)
+                }
             }
             ST_QUOTE -> {
                 stopQuoteSound()
@@ -1011,9 +1169,20 @@ class SniperView(
             }
             ST_RESULT -> {
                 if (resultMain.contains(x, y)) {
+                    if (resultSuccess) {
+                        if (level >= MISSIONS) {
+                            state = ST_HUB
+                            hubTab = 0
+                            return
+                        }
+                        level++
+                    }
                     buildMission()
                     sounds.click(0.5f)
-                } else if (resultMenu.contains(x, y)) onMenu()
+                } else if (resultMenu.contains(x, y)) {
+                    state = ST_HUB
+                    sounds.click(0.5f)
+                }
             }
             ST_PLAY -> {
                 if (menuBtn.contains(x, y)) {
@@ -1028,7 +1197,7 @@ class SniperView(
                             camY = (aimY - VIEW_H / 2f).coerceIn(0f, WORLD_H - VIEW_H)
                         }
                         hypot(x - fireX, y - fireY) < fireR -> fire()
-                        boltBtn.contains(x, y) -> bolt()
+                        !rifle.semi && boltBtn.contains(x, y) -> bolt()
                         breathBtn.contains(x, y) -> {
                             breathId = id
                             holdingBreath = true
@@ -1057,7 +1226,7 @@ class SniperView(
 
     private fun setZoom(y: Float) {
         val f = ((zoomRect.bottom - y) / zoomRect.height()).coerceIn(0f, 1f)
-        zoom = MIN_Z + f * (MAX_Z - MIN_Z)
+        zoom = MIN_Z + f * (maxZ - MIN_Z)
     }
 
     // ================= Çizim =================
@@ -1077,10 +1246,12 @@ class SniperView(
         when {
             state == ST_CAM -> drawBulletCam(canvas)
             state == ST_QUOTE || (state == ST_PLAY && scoped) -> drawScope(canvas)
+            state == ST_HUB -> drawHubBack(canvas)
             else -> drawWide(canvas)
         }
         if (state == ST_QUOTE) drawQuote(canvas)
         when (state) {
+            ST_HUB -> drawHub(canvas)
             ST_BRIEF -> drawBrief(canvas)
             ST_RESULT -> drawResult(canvas)
             ST_PLAY -> drawPlayHud(canvas)
@@ -1137,10 +1308,11 @@ class SniperView(
         c.drawLine(0f, 835f, VW, 805f, ledgeEdge)
         if (state == ST_PLAY || state == ST_BRIEF) {
             // Resim 1,5 kat çözünürlükte; nefes alırken çok hafif oynar
-            val bx = 600f + sin(swayTime * 0.9f) * 3f
-            val by = 484.7f + sin(swayTime * 1.4f + 1f) * 2.5f + 4f
-            rifleDst.set(bx, by, bx + rifleBmp.width / 1.5f, by + rifleBmp.height / 1.5f)
-            c.drawBitmap(rifleBmp, null, rifleDst, photoPaint)
+            val bmp = rifleBmp(equip)
+            val bx = rifle.imgX + sin(swayTime * 0.9f) * 3f
+            val by = rifle.imgY + sin(swayTime * 1.4f + 1f) * 2.5f + 4f
+            rifleDst.set(bx, by, bx + bmp.width / 1.5f, by + bmp.height / 1.5f)
+            c.drawBitmap(bmp, null, rifleDst, photoPaint)
         }
         if (target.alive) {
             // Hedef ekranın dışındaysa kenarda onu gösteren ok
@@ -1205,6 +1377,17 @@ class SniperView(
         }
         val dist = if (d == null) "---" else "${d.roundToInt()} m"
         c.drawText("Mesafe: $dist     x${zoom.roundToInt()}", SCX, 875f, textCenter)
+        if (!assist && d != null && state == ST_PLAY) {
+            // Nişanı kaç nokta kaydırmak gerektiğini yazar (dürbündeki noktalar 1 mil aralıklı)
+            val mil = K / 1000f
+            val up = dropPx(d) / mil
+            val side = -driftPx(d) / mil
+            val parts = ArrayList<String>()
+            dots(up)?.let { parts.add("$it nokta ${if (up > 0) "yukarı" else "aşağı"}") }
+            dots(side)?.let { parts.add("$it nokta ${if (side > 0) "sağa" else "sola"}") }
+            val msg = if (parts.isEmpty()) "Tam artıya nişan al" else "Nişanı kaydır: " + parts.joinToString(", ")
+            c.drawText(msg, SCX, 832f, hintText)
+        }
     }
 
     /**
@@ -1290,9 +1473,16 @@ class SniperView(
     private fun drawPlayHud(c: Canvas) {
         drawButton(c, menuBtn, "MENÜ", btnFill)
         c.drawText("Görev $level", 200f, 62f, text)
-        for (i in 0 until MAX_AMMO) {
+        for (i in 0 until rifle.mag) {
             fill.color = if (i < ammo) Color.rgb(212, 167, 60) else Color.argb(70, 255, 255, 255)
-            c.drawRoundRect(30f + i * 26f, 100f, 46f + i * 26f, 160f, 4f, 4f, fill)
+            c.drawRoundRect(30f + i * 22f, 100f, 44f + i * 22f, 160f, 4f, 4f, fill)
+        }
+        hintText.textAlign = Paint.Align.LEFT
+        c.drawText(rifle.name, 30f, 195f, hintText)
+        hintText.textAlign = Paint.Align.CENTER
+        if (flashMsgT > 0f) {
+            objText.color = Color.argb((255 * min(1f, flashMsgT)).toInt(), 255, 90, 70)
+            c.drawText(flashMsg, VW / 2f, 230f, objText)
         }
         val arrow = if (wind > 0) "→" else "←"
         c.drawText("Rüzgâr ${fmt1(abs(wind))} m/s $arrow", VW / 2f, 38f, textCenter)
@@ -1303,7 +1493,9 @@ class SniperView(
             c.drawCircle(fireX, fireY, fireR, fill)
             c.drawCircle(fireX, fireY, fireR, btnStroke)
             c.drawText("ATEŞ", fireX, fireY + 12f, textCenter)
-            if (needBolt) {
+            if (rifle.semi) {
+                // yarı otomatikte sürgü düğmesi yok
+            } else if (needBolt) {
                 val pulse = (sin(swayTime * 8f) * 0.5f + 0.5f)
                 btnGreen.alpha = (150 + 100 * pulse).toInt()
                 drawButton(c, boltBtn, "SÜRGÜ", btnGreen)
@@ -1318,7 +1510,7 @@ class SniperView(
             fill.color = Color.argb(150, 30, 33, 37)
             c.drawRoundRect(zoomRect, 30f, 30f, fill)
             c.drawRoundRect(zoomRect, 30f, 30f, btnStroke)
-            val ky = zoomRect.bottom - (zoom - MIN_Z) / (MAX_Z - MIN_Z) * zoomRect.height()
+            val ky = zoomRect.bottom - (zoom - MIN_Z) / (maxZ - MIN_Z) * zoomRect.height()
             fill.color = Color.WHITE
             c.drawCircle(zoomRect.centerX(), ky.coerceIn(zoomRect.top + 20f, zoomRect.bottom - 20f), 22f, fill)
             c.drawText("YAKIN", zoomRect.centerX(), zoomRect.top - 15f, textCenter)
@@ -1344,19 +1536,288 @@ class SniperView(
         }
     }
 
+    // ================= Görev seçimi ve silah mağazası =================
+
+    private val tileW = 250f
+    private val tileH = 120f
+    private val tileX0 = (VW - (5 * 250f + 4 * 22f)) / 2f
+    private val tileY0 = 205f
+    private val rowX0 = 40f
+    private val rowW = 520f
+    private val rowH = 88f
+    private val rowY0 = 200f
+    private val tileRect = RectF()
+    private val moneyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(255, 205, 80); textSize = 38f; textAlign = Paint.Align.RIGHT
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        setShadowLayer(4f, 0f, 2f, Color.BLACK)
+    }
+    private val smallLeft = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(200, 205, 212); textSize = 24f
+    }
+
+    private fun tileOf(n: Int): RectF {
+        val i = n - 1
+        val x = tileX0 + (i % 5) * (tileW + 22f)
+        val y = tileY0 + (i / 5) * (tileH + 20f)
+        tileRect.set(x, y, x + tileW, y + tileH)
+        return tileRect
+    }
+
+    private fun rowOf(i: Int): RectF {
+        val y = rowY0 + i * (rowH + 10f)
+        tileRect.set(rowX0, y, rowX0 + rowW, y + rowH)
+        return tileRect
+    }
+
+    private fun onHubDown(x: Float, y: Float) {
+        when {
+            menuBtn.contains(x, y) -> {
+                onMenu()
+                return
+            }
+            tabMissions.contains(x, y) -> {
+                hubTab = 0
+                sounds.click(0.4f)
+                return
+            }
+            tabRifles.contains(x, y) -> {
+                hubTab = 1
+                shopSel = equip
+                sounds.click(0.4f)
+                return
+            }
+        }
+        if (hubTab == 0) {
+            for (n in 1..MISSIONS) {
+                if (!tileOf(n).contains(x, y)) continue
+                if (n > unlocked) {
+                    showMsg("Bu görev kilitli: önce ${unlocked}. görevi bitir.")
+                    sounds.click(0.6f)
+                } else {
+                    level = n
+                    buildMission()
+                    sounds.click(0.5f)
+                }
+                return
+            }
+        } else {
+            for (i in Rifles.all.indices) {
+                if (rowOf(i).contains(x, y)) {
+                    shopSel = i
+                    sounds.click(0.4f)
+                    return
+                }
+            }
+            if (buyBtn.contains(x, y)) {
+                val r = Rifles.all[shopSel]
+                val has = owned and (1 shl shopSel) != 0
+                when {
+                    has && equip != shopSel -> {
+                        equip = shopSel
+                        sounds.rackBack()
+                        showMsg("${r.name} kuşanıldı.")
+                    }
+                    !has && gold >= r.price -> {
+                        gold -= r.price
+                        owned = owned or (1 shl shopSel)
+                        equip = shopSel
+                        sounds.rackBack()
+                        showMsg("${r.name} satın alındı ve kuşanıldı!")
+                    }
+                    !has -> {
+                        sounds.click(0.6f)
+                        showMsg("Para yetmiyor: ${money(r.price - gold)} daha lazım. Görev yaparak kazan.")
+                    }
+                }
+                prefs.edit().putInt(KEY_GOLD, gold).putInt(KEY_OWNED, owned).putInt(KEY_EQUIP, equip).apply()
+            }
+        }
+    }
+
+    private fun drawHubBack(c: Canvas) {
+        c.save()
+        c.translate(0f, -150f)
+        for (j in 0..1) for (i in 0..1) {
+            tileDst.set(i * 800f, j * 600f, i * 800f + 800.5f, j * 600f + 600.5f)
+            c.drawBitmap(photo[j * 2 + i], null, tileDst, photoPaint)
+        }
+        c.restore()
+        fill.color = Color.argb(185, 8, 10, 14)
+        c.drawRect(0f, 0f, VW, VH, fill)
+    }
+
+    private fun drawHub(c: Canvas) {
+        drawButton(c, menuBtn, "MENÜ", btnFill)
+        c.drawText("KESKİN NİŞANCI", VW / 2f, 70f, textCenter)
+        c.drawText(money(gold), VW - 40f, 65f, moneyPaint)
+        drawButton(c, tabMissions, "GÖREVLER", if (hubTab == 0) btnHot else btnFill)
+        drawButton(c, tabRifles, "SİLAHLAR", if (hubTab == 1) btnHot else btnFill)
+        if (hubTab == 0) drawMissionGrid(c) else drawShop(c)
+        if (flashMsgT > 0f) {
+            objText.color = Color.argb((255 * min(1f, flashMsgT)).toInt(), 255, 210, 120)
+            c.drawText(flashMsg, VW / 2f, 875f, objText)
+        }
+    }
+
+    private fun drawMissionGrid(c: Canvas) {
+        val pulse = 0.5f + 0.5f * sin(swayTime * 4f)
+        for (n in 1..MISSIONS) {
+            val r = tileOf(n)
+            val done = n < unlocked
+            val cur = n == unlocked
+            fill.color = when {
+                done -> Color.argb(215, 28, 60, 38)
+                cur -> Color.argb(225, 70, 52, 18)
+                else -> Color.argb(200, 26, 28, 32)
+            }
+            c.drawRoundRect(r, 16f, 16f, fill)
+            if (cur) {
+                btnStroke.color = Color.argb((140 + 115 * pulse).toInt(), 255, 200, 70)
+                btnStroke.strokeWidth = 5f
+            }
+            c.drawRoundRect(r, 16f, 16f, btnStroke)
+            btnStroke.color = Color.argb(120, 255, 255, 255)
+            btnStroke.strokeWidth = 3f
+            textCenter.color = if (n > unlocked) Color.rgb(120, 122, 128) else Color.WHITE
+            c.drawText("GÖREV $n", r.centerX(), r.top + 42f, textCenter)
+            textCenter.color = Color.WHITE
+            hintText.color = when {
+                done -> Color.rgb(130, 230, 140)
+                cur -> Color.rgb(255, 210, 90)
+                else -> Color.rgb(130, 132, 138)
+            }
+            val status = when {
+                done -> "✓ Bitti  •  ${money(rewardFor(n) * 3 / 10)}"
+                cur -> "YENİ  •  ${money(rewardFor(n))}"
+                else -> "Kilitli  •  ${money(rewardFor(n))}"
+            }
+            c.drawText(status, r.centerX(), r.top + 78f, hintText)
+            val arm = armorFor(n)
+            if (arm > 0) {
+                hintText.color = Color.rgb(170, 190, 230)
+                c.drawText("Zırh $arm", r.centerX(), r.top + 106f, hintText)
+            }
+            hintText.color = Color.argb(220, 255, 255, 255)
+        }
+        val note = if (unlocked > MISSIONS) "Bütün görevleri bitirdin! İstediğini tekrar oynayabilirsin."
+        else "Bir göreve dokun. Bitirdiğin görevleri tekrar oynayınca ödülün %30'unu alırsın."
+        c.drawText(note, VW / 2f, 815f, hintText)
+    }
+
+    private fun statBar(c: Canvas, label: String, v: Float, x: Float, y: Float) {
+        smallLeft.color = Color.rgb(200, 205, 212)
+        c.drawText(label, x, y + 18f, smallLeft)
+        val bx = x + 140f
+        fill.color = Color.argb(90, 255, 255, 255)
+        c.drawRoundRect(bx, y + 2f, bx + 280f, y + 22f, 8f, 8f, fill)
+        fill.color = Color.rgb(230, 170, 60)
+        c.drawRoundRect(bx, y + 2f, bx + 280f * v.coerceIn(0.06f, 1f), y + 22f, 8f, 8f, fill)
+    }
+
+    private fun drawShop(c: Canvas) {
+        for (i in Rifles.all.indices) {
+            val r = rowOf(i)
+            val rf = Rifles.all[i]
+            val has = owned and (1 shl i) != 0
+            fill.color = if (i == shopSel) Color.argb(230, 80, 60, 25) else Color.argb(205, 26, 28, 32)
+            c.drawRoundRect(r, 14f, 14f, fill)
+            c.drawRoundRect(r, 14f, 14f, btnStroke)
+            text.textSize = 32f
+            c.drawText(rf.name, r.left + 20f, r.top + 40f, text)
+            smallLeft.color = Color.rgb(180, 185, 192)
+            c.drawText(rf.kind, r.left + 20f, r.top + 72f, smallLeft)
+            val tag = when {
+                equip == i -> "KUŞANILDI"
+                has -> "SENİN"
+                rf.price == 0 -> "BEDAVA"
+                else -> money(rf.price)
+            }
+            moneyPaint.textSize = 28f
+            moneyPaint.color = when {
+                equip == i -> Color.rgb(130, 230, 140)
+                has -> Color.rgb(200, 205, 212)
+                gold >= rf.price -> Color.rgb(255, 205, 80)
+                else -> Color.rgb(230, 110, 90)
+            }
+            c.drawText(tag, r.right - 20f, r.top + 55f, moneyPaint)
+        }
+        text.textSize = 34f
+        moneyPaint.textSize = 38f
+        moneyPaint.color = Color.rgb(255, 205, 80)
+
+        val rf = Rifles.all[shopSel]
+        val bmp = rifleBmp(shopSel)
+        // Tüfeğin resmi (birinci şahıs görünüşü)
+        fill.color = Color.argb(150, 120, 130, 140)
+        c.drawRoundRect(600f, 200f, 1560f, 560f, 18f, 18f, fill)
+        val iw = 600f
+        val ih = iw * bmp.height / bmp.width
+        rifleDst.set(1560f - iw - 10f, 560f - ih, 1560f - 10f, 560f)
+        c.save()
+        c.clipRect(600f, 200f, 1560f, 560f)
+        c.drawBitmap(bmp, null, rifleDst, photoPaint)
+        c.restore()
+        bigText.color = Color.WHITE
+        text.textSize = 44f
+        c.drawText(rf.name, 625f, 255f, text)
+        text.textSize = 34f
+        var ty = 295f
+        for (line in wrap(rf.desc, 360f, smallLeft)) {
+            smallLeft.color = Color.WHITE
+            c.drawText(line, 625f, ty, smallLeft)
+            ty += 30f
+        }
+        if (rf.silenced) {
+            smallLeft.color = Color.rgb(130, 230, 140)
+            c.drawText("Susturuculu", 625f, ty + 6f, smallLeft)
+        }
+        val sx = 600f
+        var sy = 585f
+        statBar(c, "Güç", rf.power / 5f, sx, sy); sy += 34f
+        statBar(c, "Dürbün", (rf.maxZoom - 6f) / 10f, sx, sy); sy += 34f
+        statBar(c, "Denge", (1.2f - rf.stability) / 0.7f, sx, sy); sy += 34f
+        statBar(c, "Atış hızı", (1f - rf.cycle) / 0.7f, sx, sy); sy += 34f
+        statBar(c, "Şarjör", rf.mag / 10f, sx, sy); sy += 34f
+        statBar(c, "Mermi hızı", (rf.velocity - 750f) / 200f, sx, sy)
+
+        val has = owned and (1 shl shopSel) != 0
+        val (label, p) = when {
+            has && equip == shopSel -> "KUŞANILDI" to btnFill
+            has -> "KUŞAN" to btnGreen
+            gold >= rf.price -> "SATIN AL • ${money(rf.price)}" to btnGreen
+            else -> "PARA YETMİYOR • ${money(rf.price)}" to btnFill
+        }
+        drawButton(c, buyBtn, label, p)
+    }
+
+    private fun wrap(t: String, w: Float, p: Paint): List<String> {
+        val out = ArrayList<String>()
+        var line = ""
+        for (word in t.split(' ')) {
+            val cand = if (line.isEmpty()) word else "$line $word"
+            if (p.measureText(cand) > w && line.isNotEmpty()) {
+                out.add(line)
+                line = word
+            } else line = cand
+        }
+        if (line.isNotEmpty()) out.add(line)
+        return out
+    }
+
     private fun drawBrief(c: Canvas) {
         c.drawRoundRect(260f, 110f, 1340f, 800f, 30f, 30f, panel)
         c.drawRoundRect(260f, 110f, 1340f, 800f, 30f, 30f, btnStroke)
         bigText.color = Color.WHITE
         c.drawText("GÖREV $level", VW / 2f, 205f, bigText)
-        c.drawText("Altın: $gold", VW / 2f, 255f, textCenter)
+        c.drawText("Para: ${money(gold)}", VW / 2f, 255f, textCenter)
         var y = 330f
         for (line in briefLines) {
             c.drawText(line, 320f, y, textBody)
             y += 52f
         }
         drawButton(c, startBtn, "BAŞLA", btnGreen)
-        drawButton(c, menuBtn, "MENÜ", btnFill)
+        drawButton(c, briefBack, "GERİ", btnFill)
     }
 
     private fun drawResult(c: Canvas) {
@@ -1366,12 +1827,15 @@ class SniperView(
         c.drawText(if (resultSuccess) "GÖREV TAMAMLANDI" else "GÖREV BAŞARISIZ", VW / 2f, 260f, bigText)
         c.drawText(resultReason, VW / 2f, 340f, textCenter)
         if (resultSuccess) {
-            c.drawText("Ödül: +$resultReward altın", VW / 2f, 410f, textCenter)
-            c.drawText("Toplam altın: $gold", VW / 2f, 460f, textCenter)
+            c.drawText("Ödül: +${money(resultReward)}${if (camHead) "  (kafadan vuruş bonusu dahil)" else ""}", VW / 2f, 410f, textCenter)
+            c.drawText("Toplam para: ${money(gold)}", VW / 2f, 460f, textCenter)
             c.drawText("Kullanılan mermi: $shotsFired", VW / 2f, 510f, textCenter)
         }
-        drawButton(c, resultMain, if (resultSuccess) "SONRAKİ GÖREV" else "TEKRAR DENE", btnGreen)
-        drawButton(c, resultMenu, "MENÜ", btnFill)
+        drawButton(
+            c, resultMain,
+            if (!resultSuccess) "TEKRAR DENE" else if (level >= MISSIONS) "GÖREVLER" else "SONRAKİ GÖREV", btnGreen
+        )
+        drawButton(c, resultMenu, "GÖREVLER", btnFill)
     }
 
     private fun drawButton(c: Canvas, r: RectF, label: String, p: Paint) {
@@ -1407,6 +1871,14 @@ class SniperView(
         (Color.green(color) * k).toInt().coerceIn(0, 255),
         (Color.blue(color) * k).toInt().coerceIn(0, 255)
     )
+
+    /** Yarım nokta hassasiyetinde yazar: 0,5 -> "½", 1,5 -> "1½". Çok küçükse null. */
+    private fun dots(v: Float): String? {
+        val h = (abs(v) * 2f).roundToInt()
+        if (h == 0) return null
+        val whole = h / 2
+        return if (h % 2 == 1) (if (whole == 0) "½" else "$whole½") else "$whole"
+    }
 
     private fun fmt1(v: Float): String {
         val t = (v * 10f).roundToInt()

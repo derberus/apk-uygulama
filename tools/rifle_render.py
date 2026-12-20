@@ -1,6 +1,6 @@
 """
 Birinci şahıs dürbünlü tüfek + eldivenli eller: işaretli mesafe alanları (SDF) ile ışın izleme.
-Kullanım: rifle_render.py <çıktı.png> <ölçek>   (ölçek 1 = 1600x900 sanal ekran)
+Kullanım: rifle_render.py <çıktı.png> <ölçek> [çeşit 0-5]   (ölçek 1 = 1600x900 sanal ekran)
 Çıktı ekranın tamamı boyutunda, saydam arka planlı PNG.
 """
 import sys, time
@@ -8,6 +8,16 @@ import numpy as np
 
 OUT = sys.argv[1]
 SCALE = float(sys.argv[2]) if len(sys.argv) > 2 else 0.5
+# Tüfek çeşidi (oyundaki mağaza): renk, namlu boyu, susturucu, şarjör
+VARIANT = int(sys.argv[3]) if len(sys.argv) > 3 else 1
+VAR = [
+    dict(poly=(0.16, 0.085, 0.045), steel=(0.05, 0.053, 0.056), bar_end=0.98, bar_r=0.011, brake=False, supp=False, mag=0.03),
+    dict(poly=(0.075, 0.082, 0.062), steel=(0.05, 0.053, 0.056), bar_end=1.06, bar_r=0.012, brake=True, supp=False, mag=0.03),
+    dict(poly=(0.03, 0.032, 0.035), steel=(0.04, 0.042, 0.045), bar_end=1.02, bar_r=0.012, brake=True, supp=False, mag=0.05),
+    dict(poly=(0.26, 0.2, 0.13), steel=(0.05, 0.053, 0.056), bar_end=1.12, bar_r=0.013, brake=True, supp=False, mag=0.034),
+    dict(poly=(0.035, 0.037, 0.04), steel=(0.045, 0.047, 0.05), bar_end=1.1, bar_r=0.0165, brake=True, supp=False, mag=0.04),
+    dict(poly=(0.1, 0.105, 0.11), steel=(0.04, 0.042, 0.045), bar_end=0.92, bar_r=0.012, brake=False, supp=True, mag=0.036),
+][VARIANT]
 VW, VH, FOC = 1600, 900, 900.0
 W, H = int(VW * SCALE), int(VH * SCALE)
 f32 = np.float32
@@ -156,12 +166,18 @@ def scene(p, want_mat=False):
     rail = np.maximum(rail, -rbox(slot_a, r, h, (0, 0, 0.019), (0.0022, 0.03, 0.0032), 0.0))  # ray dişleri
     recv = np.minimum(recv, rail)
     U(recv, M_STEEL)
-    barrel = cyl_a(a, r, h, 0.33, 1.06, 0, -0.008, 0.012, 0.0095)
+    be = VAR["bar_end"]
+    barrel = cyl_a(a, r, h, 0.33, be, 0, -0.008, VAR["bar_r"], VAR["bar_r"] * 0.8)
     U(barrel, M_STEEL)
-    brake = cyl_a(a, r, h, 1.04, 1.12, 0, -0.008, 0.0155, rnd=0.002)
-    brake = np.maximum(brake, -rbox(a, r, h, (1.08, 0, -0.008), (0.012, 0.03, 0.006), 0.0))  # yan delikler
-    U(brake, M_STEEL)
-    mag = rbox(a, r, h, (0.16, 0, -0.105), (0.035, 0.017, 0.03), 0.004)
+    if VAR["brake"]:
+        br = VAR["bar_r"] * 1.3
+        brake = cyl_a(a, r, h, be - 0.02, be + 0.06 + (br - 0.0155), 0, -0.008, br, rnd=0.002)
+        brake = np.maximum(brake, -rbox(a, r, h, (be + 0.02, 0, -0.008), (0.012, 0.03, br * 0.4), 0.0))  # yan delikler
+        U(brake, M_STEEL)
+    if VAR["supp"]:
+        U(cyl_a(a, r, h, be - 0.05, be + 0.22, 0, -0.008, 0.021, rnd=0.003), M_SCOPE)
+    mg = VAR["mag"]
+    mag = rbox(a, r, h, (0.16, 0, -0.075 - mg), (0.035, 0.017, mg), 0.004)
     U(mag, M_SCOPE)
     tguard = rbox(a, r, h, (0.06, 0, -0.098), (0.03, 0.004, 0.004), 0.003)
     U(tguard, M_SCOPE)
@@ -362,10 +378,10 @@ def trace_pixels(px, py, only_mask=False):
         shin[s_] = sh
         return s_
 
-    s_ = setm(M_STEEL, (0.05, 0.053, 0.056), 0.7, 45)
+    s_ = setm(M_STEEL, VAR["steel"], 0.7, 45)
     g = fbm(la[s_] * 900, lr[s_] * 60, lh[s_] * 60, 3)  # boyuna fırçalanmış metal
     base[s_] *= (0.8 + 0.45 * g)[:, None]
-    s_ = setm(M_POLY, (0.075, 0.082, 0.062), 0.15, 12)
+    s_ = setm(M_POLY, VAR["poly"], 0.15, 12)
     g = fbm(la[s_] * 500, lr[s_] * 500, lh[s_] * 500, 3)
     g2 = fbm(la[s_] * 40, lr[s_] * 40, lh[s_] * 40, 3)
     base[s_] *= (0.75 + 0.35 * g + 0.25 * g2)[:, None]
