@@ -55,13 +55,14 @@ class SniperView(
         /** Görevin ödülü: 1. görev 500, sonra her görev 250 fazla. */
         fun rewardFor(level: Int) = 500 + (level - 1) * 250
 
-        /** Hedefin zırh seviyesi: 0 yok, 1 hafif yelek, 2 ağır yelek, 3 tam zırh. */
-        fun armorFor(level: Int) = when {
-            level >= 15 -> 3
-            level >= 10 -> 2
-            level >= 5 -> 1
-            else -> 0
+        /** Hedefin yanındaki silahlı koruma sayısı. */
+        fun guardsFor(level: Int) = when {
+            level < 3 -> 0
+            else -> min(1 + (level - 3) / 4, 4)
         }
+
+        /** 2. görevden sonra hedef silahlıdır: fark edilirsen sana ateş eder. */
+        fun armedTarget(level: Int) = level >= 2
 
         const val VW = 1600f
         const val VH = 900f
@@ -121,6 +122,8 @@ class SniperView(
         const val P_PANIC = 2
         const val P_DEAD = 3
         const val P_GONE = 4
+        /** Silahlı kişi durup nişancıya ateş ediyor. */
+        const val P_SHOOT = 5
 
         const val HIT_NONE = 0
         const val HIT_BODY = 2
@@ -215,7 +218,7 @@ class SniperView(
         private val path: WPath?, startT: Float, bx: Float, by: Float,
         jacket: Int, pants: Int, skin: Int, hair: Int, private val hat: Int, val isTarget: Boolean,
         private val longHair: Boolean, private val wScale: Float, private val hScale: Float,
-        private val phoneUser: Boolean
+        private val phoneUser: Boolean, val armed: Boolean = false
     ) {
         var x = bx
         var y = by
@@ -236,6 +239,14 @@ class SniperView(
         var alertFromX = 0f
         var canWalk = walker
         var wounded = false
+        /** Bir sonraki atışa kalan süre ve atış sayısı (her atışta nişanı düzelir). */
+        var shootT = 0f
+        var shots = 0
+        /** Hedef bir süre ateş eder, sonra kaçar. */
+        var shootLeft = 0f
+        var muzzle = 0f
+        val gunX get() = x + (if (faceLeft) -0.62f else 0.62f) * s * wScale
+        val gunY get() = y - 1.33f * s * hScale
         private var turnAfter = false
         private var lookT = -1f
         private var onPhone = phoneUser && Random.nextBoolean()
@@ -270,7 +281,7 @@ class SniperView(
             }
         }
 
-        private fun place() {
+        fun place() {
             val p = path ?: return
             p.at(t, tmp)
             if (abs(tmp[0] - x) > 0.01f) faceLeft = tmp[0] < x
@@ -349,11 +360,40 @@ class SniperView(
                         if (stateT <= 0f) state = P_GONE
                     }
                 }
+                P_SHOOT -> {
+                    // Yerinde durup ateş eder
+                    if (speed > 0.05f) {
+                        speed = max(0f, speed - 6f * dt)
+                        advance(dt)
+                        t = t.coerceIn(0f, path?.len ?: 0f)
+                    }
+                    if (muzzle > 0f) muzzle -= dt
+                    shootLeft -= dt
+                    if (shootLeft <= 0f) {
+                        // Hedef çatışmayı bırakıp kaçar
+                        state = P_IDLE
+                        panicRun()
+                    }
+                }
                 P_DEAD -> fall = min(1f, fall + dt * 1.7f)
             }
         }
 
         fun panic() {
+            if (!alive || state == P_SHOOT) return
+            if (armed) {
+                // Silahlıysa kaçmaz: siper alıp nişancıya ateş açar
+                state = P_SHOOT
+                onPhone = false
+                lookT = -1f
+                shootT = 0.9f + Random.nextFloat() * 1.2f
+                shootLeft = if (isTarget) 9f + Random.nextFloat() * 4f else 1e9f
+                return
+            }
+            panicRun()
+        }
+
+        fun panicRun() {
             if (!alive) return
             state = P_PANIC
             stateT = 0.6f
@@ -395,6 +435,7 @@ class SniperView(
                 val frame = when {
                     state == P_DEAD -> F_FALL + min(3, (fall * 4f).toInt())
                     state == P_PANIC -> F_RUN + ((phase * 12f).toInt() % 12 + 12) % 12
+                    state == P_SHOOT -> F_IDLE
                     state == P_WALK || speed > 0.35f -> F_WALK + ((phase * 16f).toInt() % 16 + 16) % 16
                     onPhone -> F_PHONE
                     lookT >= 0f -> F_IDLE + min(5, (lookT / 3.4f * 6f).toInt())
@@ -412,6 +453,20 @@ class SniperView(
                 sprPaint.colorFilter = filters[l]
                 c.drawBitmap(peopleBmp[l], sprSrc, sprDst, sprPaint)
             }
+            if (armed && state == P_SHOOT) {
+                // Omza dayalı tüfek: dipçik omuzda, namlu ileri
+                gunPaint.color = Color.rgb(28, 28, 30)
+                gunPaint.strokeWidth = 7f
+                c.drawLine(2f, -128f, -64f, -136f, gunPaint)
+                gunPaint.strokeWidth = 4f
+                c.drawLine(-64f, -136f, -78f, -137f, gunPaint)
+                gunPaint.strokeWidth = 9f
+                c.drawLine(-14f, -126f, -18f, -112f, gunPaint)
+                // Kollar: eller tüfeğin üstünde
+                gunPaint.color = Color.rgb(60, 50, 45)
+                gunPaint.strokeWidth = 8f
+                c.drawLine(-4f, -146f, -36f, -133f, gunPaint)
+            }
             c.restore()
         }
 
@@ -427,6 +482,7 @@ class SniperView(
         }
     }
 
+    private val gunPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val LAYER_ORDER = intArrayOf(L_SKIN, L_TOP, L_PANTS, L_SHOES, L_HAIR, L_HAIR2, L_HAT)
 
     private class Puff(var x: Float, var y: Float, var r: Float, val grow: Float, val color: Int) {
@@ -446,7 +502,11 @@ class SniperView(
     private var owned = prefs.getInt(KEY_OWNED, 1) or 1
     private var equip = prefs.getInt(KEY_EQUIP, 0).coerceIn(0, Rifles.all.size - 1)
     private val rifle get() = Rifles.all[equip]
-    private var armor = 0
+    private var guards = 0
+    /** Nişancının canı (0..100). */
+    private var hp = 100f
+    private var hurtT = 0f
+    private var underFire = false
     private var hubTab = 0
     private var shopSel = equip
     private var flashMsg = ""
@@ -658,7 +718,10 @@ class SniperView(
         ammo = rifle.mag
         maxZ = rifle.maxZoom
         zoom = min(zoom, maxZ)
-        armor = armorFor(level)
+        guards = guardsFor(level)
+        hp = 100f
+        hurtT = 0f
+        underFire = false
         boltReady = true
         needBolt = false
         boltT = 0f
@@ -694,9 +757,21 @@ class SniperView(
             12 -> roofWhite
             else -> arrayOf(pE, pH, pK, pL, pI, pJ, null, roofTall, roofWhite, pD, pF)[rnd.nextInt(11)]
         }
-        target = makePerson(rnd, spec, true)
+        target = makePerson(rnd, spec, true, armedTarget(level))
         if (level == 1) target.canWalk = false
         people.add(target)
+        // Korumalar: koyu takım elbiseli, silahlı; hedefin yakınında dolaşır
+        repeat(guards) { gi ->
+            val g = makePerson(rnd, spec, false, true)
+            if (spec != null) {
+                g.t = (target.t + (if (gi % 2 == 0) 1f else -1f) * (8f + gi * 6f) * target.s).coerceIn(0f, spec.len)
+                g.place()
+            } else {
+                g.x = target.x + (if (gi % 2 == 0) 1f else -1f) * (8f + gi * 5f)
+                g.y = target.y
+            }
+            people.add(g)
+        }
         targetDesc = spec?.desc ?: "büyük apartmanın balkonlarından birinde"
 
         camX = (target.x - VIEW_W / 2f + (rnd.nextFloat() * 2f - 1f) * 350f).coerceIn(0f, WORLD_W - VIEW_W)
@@ -710,18 +785,21 @@ class SniperView(
         briefLines.add("Mesafe: yaklaşık ${(distAt(target.y) / 10f).roundToInt() * 10} m   •   Rüzgâr: ${fmt1(abs(wind))} m/s ${if (wind > 0) "→" else "←"}")
         briefLines.add("Ödül: ${money(missionReward())}${if (level < unlocked) " (tekrar oynandığı için azaltıldı)" else ""}")
         briefLines.add("Tüfeğin: ${rifle.name}  (Güç ${rifle.power}, ${rifle.mag} mermi)")
-        when {
-            armor == 0 -> briefLines.add("Hedefte zırh yok. Sivil vurursan görev biter.")
-            rifle.power > armor + 1 -> briefLines.add("Hedef zırhlı yelek giyiyor, ama tüfeğin deler.")
-            else -> briefLines.add("Hedef zırhlı! Gövdeye vurursan kaçar: KAFAYA nişan al ya da güçlü tüfek al.")
-        }
+        briefLines.add(
+            when {
+                guards > 0 -> "DİKKAT: Hedef silahlı ve yanında $guards silahlı koruma (siyah takım) var. Fark edilirsen sana ateş ederler; korumaları vurabilirsin. Sivil vurursan görev biter."
+                armedTarget(level) -> "DİKKAT: Hedef silahlı. Iskalarsan sana ateş eder. Sivil vurursan görev biter."
+                else -> "Hedef silahsız. Sivil vurursan görev biter."
+            }
+        )
         briefLines.add(
             if (assist) "İpucu: Dürbündeki kırmızı nokta merminin gideceği yeri gösterir."
             else "İpucu: Dürbünün altında ne kadar düzeltme gerektiği yazar."
         )
     }
 
-    private fun makePerson(rnd: Random, path: WPath?, isTarget: Boolean): Person {
+    private fun makePerson(rnd: Random, path: WPath?, isTarget: Boolean, armed: Boolean = false): Person {
+        val guard = armed && !isTarget
         val jackets = intArrayOf(
             Color.rgb(40, 60, 110), Color.rgb(60, 90, 60), Color.rgb(90, 90, 95), Color.rgb(120, 90, 60),
             Color.rgb(200, 190, 160), Color.rgb(30, 30, 35), Color.rgb(230, 230, 230), Color.rgb(210, 170, 40),
@@ -732,26 +810,31 @@ class SniperView(
         val hairs = intArrayOf(Color.rgb(30, 25, 20), Color.rgb(90, 60, 35), Color.rgb(170, 140, 90), Color.rgb(140, 140, 140))
         val civHats = intArrayOf(Color.rgb(120, 85, 50), Color.rgb(150, 150, 150), Color.rgb(50, 70, 120))
 
-        val jacket = if (isTarget) Color.rgb(200, 28, 28) else jackets[rnd.nextInt(jackets.size)]
-        val pants = if (isTarget) Color.rgb(35, 35, 40) else pantsC[rnd.nextInt(pantsC.size)]
+        val jacket = when {
+            isTarget -> Color.rgb(200, 28, 28)
+            guard -> Color.rgb(24, 24, 28)
+            else -> jackets[rnd.nextInt(jackets.size)]
+        }
+        val pants = if (isTarget || guard) Color.rgb(30, 30, 34) else pantsC[rnd.nextInt(pantsC.size)]
         val hat = when {
             isTarget -> Color.rgb(12, 12, 12)
+            guard -> 0
             rnd.nextFloat() < 0.2f -> civHats[rnd.nextInt(civHats.size)]
             else -> 0
         }
         val skin = skins[rnd.nextInt(skins.size)]
         val hair = hairs[rnd.nextInt(hairs.size)]
-        val longHair = !isTarget && rnd.nextFloat() < 0.35f
+        val longHair = !isTarget && !guard && rnd.nextFloat() < 0.35f
         // Boy ve yapı farkı: herkes aynı kalıptan çıkmış gibi görünmesin
         val hs = if (isTarget) 1.02f else 0.93f + rnd.nextFloat() * 0.12f - (if (longHair) 0.03f else 0f)
         val ws = (if (longHair) 0.92f else 1f) * (0.92f + rnd.nextFloat() * 0.16f)
-        val phone = !isTarget && rnd.nextFloat() < 0.3f
+        val phone = !isTarget && !guard && rnd.nextFloat() < 0.3f
         return if (path != null) {
-            Person(path, rnd.nextFloat() * path.len, 0f, 0f, jacket, pants, skin, hair, hat, isTarget, longHair, ws, hs, phone)
+            Person(path, rnd.nextFloat() * path.len, 0f, 0f, jacket, pants, skin, hair, hat, isTarget, longHair, ws, hs, phone, armed)
         } else {
             val i = rnd.nextInt(balconies.size / 2)
             Person(null, 0f, balconies[i * 2] + (rnd.nextFloat() - 0.5f) * 12f, balconies[i * 2 + 1],
-                jacket, pants, skin, hair, hat, isTarget, longHair, ws, hs, phone)
+                jacket, pants, skin, hair, hat, isTarget, longHair, ws, hs, phone, armed)
         }
     }
 
@@ -829,22 +912,20 @@ class SniperView(
 
         if (p != null && (h == HIT_BODY || h == HIT_HEAD)) {
             if (p.isTarget) {
-                if (h == HIT_HEAD || rifle.power > armor + 1) {
-                    // Vuracağı anlaşıldı: önce söz, sonra tüfek sesi ve mermi kamerası
-                    startQuote(ax, ay, ix, iy, h == HIT_HEAD)
-                    return
-                }
-                // Zırh mermiyi durdurdu: hedef sendeleyip kaçar
+                // Vuracağı anlaşıldı: önce söz, sonra tüfek sesi ve mermi kamerası
+                startQuote(ax, ay, ix, iy, h == HIT_HEAD)
+                return
+            }
+            if (p.armed) {
+                // Silahlı koruma: vurmak serbest
                 shotSound()
                 recoil = 1f
+                p.kill()
                 sounds.impact()
-                puffs.add(Puff(ix, iy, 0.08f * p.s, 0.5f * p.s, Color.rgb(200, 200, 190)))
-                p.wounded = true
-                p.alertFromX = ix
-                p.panic()
-                p.stateT = 3f
-                alertAll(ix)
-                showMsg("ZIRH! Mermi yeleğe takıldı. Kafaya nişan al!")
+                val s = p.s
+                puffs.add(Puff(ix, iy, 0.1f * s, 0.7f * s, Color.rgb(150, 25, 25)))
+                if (!rifle.silenced) alertAll(ix) else alertNear(p, ix)
+                showMsg("Koruma etkisiz!")
                 if (ammo == 0) {
                     pendingFail = "Mermin bitti!"
                     failT = 2.5f
@@ -879,6 +960,50 @@ class SniperView(
             if (!p.alive || p.state == P_PANIC) continue
             p.alertFromX = fromX
             p.alertDelay = 0.25f + distAt(p.y) / 1200f + Random.nextFloat() * 0.5f
+        }
+    }
+
+    /** Susturuculu atışta yalnızca yakındakiler (ölen kişinin çevresi) fark eder. */
+    private fun alertNear(dead: Person, fromX: Float) {
+        for (p in people) {
+            if (!p.alive || p.state == P_PANIC || p.state == P_SHOOT) continue
+            if (abs(p.x - dead.x) < 6f * p.s && abs(p.y - dead.y) < 60f) {
+                p.alertFromX = fromX
+                p.alertDelay = 0.4f + Random.nextFloat() * 0.6f
+            }
+        }
+    }
+
+    /** Silahlı kişiler nişancıya ateş eder. Uzaklık arttıkça isabet düşer, her atışta biraz düzelir. */
+    private fun updateShooters(dt: Float) {
+        if (hurtT > 0f) hurtT -= dt
+        for (p in people) {
+            if (p.state != P_SHOOT) continue
+            p.shootT -= dt
+            if (p.shootT > 0f) continue
+            p.shots++
+            p.muzzle = 0.09f
+            p.shootT = 1.3f + Random.nextFloat() * 1.5f
+            val d = distAt(p.y)
+            sounds.enemyShot((0.85f - d / 900f).coerceIn(0.25f, 0.8f))
+            if (!underFire) {
+                underFire = true
+                showMsg("Fark edildin! Sana ateş ediyorlar!")
+            }
+            val chance = (0.42f - d / 1400f + p.shots * 0.05f).coerceIn(0.1f, 0.6f)
+            if (Random.nextFloat() < chance) {
+                val dmg = 12f + Random.nextFloat() * 12f
+                hp = max(0f, hp - dmg)
+                hurtT = 0.7f
+                recoil = max(recoil, 0.7f)
+                sounds.impact()
+                if (hp <= 0f) {
+                    finish(false, "Vuruldun! Düşman seni fark edip öldürdü.")
+                    return
+                }
+            } else {
+                sounds.nearMiss(0.6f)
+            }
         }
     }
 
@@ -1083,6 +1208,7 @@ class SniperView(
             }
         }
 
+        if (state == ST_PLAY) updateShooters(dtReal)
         if (state == ST_PLAY) {
             val pf = pendingFail
             if (target.state == P_GONE) {
@@ -1283,6 +1409,22 @@ class SniperView(
             fill.color = Color.argb(a, Color.red(p.color), Color.green(p.color), Color.blue(p.color))
             c.drawCircle(p.x, p.y, p.r, fill)
         }
+        for (p in people) {
+            if (p.state != P_SHOOT) continue
+            if (p.muzzle > 0f) {
+                fill.color = Color.argb(230, 255, 220, 120)
+                c.drawCircle(p.gunX, p.gunY, max(0.22f * p.s, 5f / z), fill)
+                fill.color = Color.argb(255, 255, 255, 230)
+                c.drawCircle(p.gunX, p.gunY, max(0.1f * p.s, 2.5f / z), fill)
+            }
+            if (!p.isTarget) {
+                // Ateş edenin üstünde turuncu uyarı
+                val sz = 7f / z
+                val ty = p.headY - 0.35f * p.s - 4f / z
+                fill.color = Color.rgb(255, 150, 30)
+                c.drawCircle(p.x, ty - sz, sz, fill)
+            }
+        }
         if (target.alive && state != ST_CAM) {
             val sz = 9f / z
             val tx = target.x
@@ -1472,6 +1614,14 @@ class SniperView(
     }
 
     private fun drawPlayHud(c: Canvas) {
+        if (hurtT > 0f) {
+            // Vurulunca ekran kızarır
+            c.drawColor(Color.argb((hurtT / 0.7f * 140f).toInt().coerceIn(0, 140), 180, 0, 0))
+        }
+        if (hp < 35f) {
+            val pulse = 0.5f + 0.5f * sin(swayTime * 5f)
+            c.drawColor(Color.argb((40 + 40 * pulse).toInt(), 150, 0, 0))
+        }
         drawButton(c, menuBtn, "MENÜ", btnFill)
         c.drawText("Görev $level", 200f, 62f, text)
         for (i in 0 until rifle.mag) {
@@ -1480,6 +1630,16 @@ class SniperView(
         }
         hintText.textAlign = Paint.Align.LEFT
         c.drawText(rifle.name, 30f, 195f, hintText)
+        // Can çubuğu
+        fill.color = Color.argb(120, 0, 0, 0)
+        c.drawRoundRect(30f, 210f, 290f, 236f, 8f, 8f, fill)
+        fill.color = when {
+            hp > 60f -> Color.rgb(80, 200, 100)
+            hp > 30f -> Color.rgb(230, 180, 50)
+            else -> Color.rgb(220, 60, 50)
+        }
+        c.drawRoundRect(30f, 210f, 30f + 260f * hp / 100f, 236f, 8f, 8f, fill)
+        c.drawText("CAN ${hp.roundToInt()}", 300f, 232f, hintText)
         hintText.textAlign = Paint.Align.CENTER
         if (flashMsgT > 0f) {
             objText.color = Color.argb((255 * min(1f, flashMsgT)).toInt(), 255, 90, 70)
@@ -1694,10 +1854,10 @@ class SniperView(
                 else -> "Kilitli  •  ${money(rewardFor(n))}"
             }
             c.drawText(status, r.centerX(), r.top + 78f, hintText)
-            val arm = armorFor(n)
-            if (arm > 0) {
-                hintText.color = Color.rgb(170, 190, 230)
-                c.drawText("Zırh $arm", r.centerX(), r.top + 106f, hintText)
+            val gn = guardsFor(n)
+            if (gn > 0 || armedTarget(n)) {
+                hintText.color = Color.rgb(240, 170, 110)
+                c.drawText(if (gn > 0) "Silahlı + $gn koruma" else "Hedef silahlı", r.centerX(), r.top + 106f, hintText)
             }
             hintText.color = Color.argb(220, 255, 255, 255)
         }

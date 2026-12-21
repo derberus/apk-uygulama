@@ -62,7 +62,7 @@ class Sounds(context: Context) {
         magDropId = load(dir, "mag_drop.wav", synthMagDrop())
         sniperId = load(dir, "sniper.wav", synthSniper())
         impactId = load(dir, "impact.wav", synthImpact())
-        silencedId = load(dir, "silenced.wav", synthSilenced())
+        silencedId = load(dir, "silenced2.wav", synthSilenced())
         // Her silahın kendi sesi: çatlama / gövde / bas oranları ve yankı süresi farklı
         smgId = load(dir, "smg.wav", synthShot(31, 0.9f, 320f, 16f, 7f, 45.0, 160.0, 9.0, 1.0f, 0.8f, 0.55f, 0.6f, 2.2f))
         rifleId = load(dir, "rifle.wav", synthShot(41, 1.3f, 240f, 11f, 5f, 36.0, 140.0, 6.0, 1.0f, 1.0f, 0.8f, 1.0f, 2.6f))
@@ -87,6 +87,12 @@ class Sounds(context: Context) {
 
     fun sniperShot() { pool.play(sniperId, 1f, 1f, 3, 0, 0.95f + Random.nextFloat() * 0.06f) }
     fun impact() { pool.play(impactId, 1f, 1f, 2, 0, 1f) }
+    /** Düşmanın uzaktan ateşi: sesin gücü mesafeyle azalır. */
+    fun enemyShot(volume: Float) {
+        pool.play(rifleId, volume, volume, 2, 0, 0.82f + Random.nextFloat() * 0.1f)
+    }
+    /** Merminin yakından geçişi / yanında beton kırılması. */
+    fun nearMiss(volume: Float) { pool.play(impactId, volume, volume, 2, 0, 1.6f + Random.nextFloat() * 0.3f) }
     fun silencedShot() { pool.play(silencedId, 1f, 1f, 3, 0, 0.95f + Random.nextFloat() * 0.1f) }
 
     /** Uzun silahların atış sesi (0 makineli, 1 piyade tüfeği, 2 pompalı, 3 ağır makineli). */
@@ -293,23 +299,17 @@ class Sounds(context: Context) {
         return normalize(out, 2.4f)
     }
 
-    /** Susturuculu atış: kısa, boğuk bir "puf" ve mekanizmanın tıkırtısı. */
+    /**
+     * Susturuculu tüfek: gerçekte de sessiz değildir. Merminin ses hızını aşmasından gelen keskin
+     * bir çatlama, susturucudan çıkan tok bir "tak" ve hemen ardından mekanizmanın metalik sesi.
+     */
     private fun synthSilenced(): FloatArray {
-        val n = (sr * 0.45f).toInt()
-        val out = FloatArray(n)
+        val shot = synthShot(71, 0.7f, 520f, 34f, 16f, 70.0, 210.0, 22.0, 1.0f, 0.45f, 0.75f, 0.55f, 2.0f)
         val rnd = Random(77)
-        var lp1 = 0f
-        var lp2 = 0f
-        for (i in 0 until n) {
-            val t = i.toFloat() / sr
-            val noise = rnd.nextFloat() * 2f - 1f
-            lp1 += (noise - lp1) * 0.09f
-            lp2 += (lp1 - lp2) * 0.09f
-            out[i] = lp2 * exp(-t * 22f) * 3f + noise * exp(-t * 400f) * 0.15f
-        }
-        hit(out, 0.012f, floatArrayOf(1900f, 3100f, 4600f), 120f, 0.5f, 0.25f, rnd)
-        hit(out, 0f, floatArrayOf(70f, 110f), 30f, 0f, 0.5f, rnd)
-        return normalize(out, 1.6f)
+        for (i in shot.indices) shot[i] *= 0.8f
+        hit(shot, 0.035f, floatArrayOf(1700f, 2900f, 4300f), 90f, 0.6f, 0.35f, rnd)
+        hit(shot, 0.07f, floatArrayOf(1200f, 2300f), 110f, 0.5f, 0.2f, rnd)
+        return normalize(shot, 1.4f)
     }
 
     /** Uzaktaki hedefe isabet: boğuk bir "tok" ses. */
